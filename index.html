@@ -25,7 +25,15 @@
     --grey2:#8C8C85;
     --faint:#C9C9C2;
   }
-  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  *{
+    margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;
+    -webkit-user-select:none;user-select:none;
+    -webkit-touch-callout:none;
+  }
+  /* the only two things the phone should treat as text */
+  input,[contenteditable="true"]{
+    -webkit-user-select:text;user-select:text;-webkit-touch-callout:default;
+  }
   html,body{height:100%;overflow:hidden}
   body{
     background:var(--paper);
@@ -482,7 +490,9 @@ function bindStar(el,onTap){
   el.addEventListener("contextmenu",function(e){e.preventDefault();});
 }
 bindStar(document.getElementById("homestar"),null);
-document.querySelectorAll(".star.flipper").forEach(function(el){ bindStar(el,null); });
+document.querySelectorAll(".star.flipper").forEach(function(el){
+  bindStar(el,function(){ show("home"); });
+});
 
 /* ================= entry ================= */
 var openKey=null, moved=false, cameFrom="home";
