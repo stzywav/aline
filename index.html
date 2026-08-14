@@ -128,7 +128,7 @@
     font-size:clamp(23px,6.4vw,28px);line-height:1.3;color:var(--ink);
     outline:none;min-height:1.3em;word-break:break-word;width:fit-content;min-width:1.2em;
   }
-  .catname:empty:before{content:attr(data-ph);opacity:.25;font-weight:400}
+  .catname:empty:before{content:attr(data-ph);opacity:.25}
   .items{margin-top:4px}
   .eitem{
     display:flex;justify-content:space-between;align-items:baseline;gap:12px;
@@ -652,6 +652,20 @@ function commitEntry(){
 bindStar(document.getElementById("entrystar"),commitEntry);
 
 /* ================= editor ================= */
+var pendingFocus=null;
+function isEnter(ev){ return ev.key==="Enter" || ev.keyCode===13; }
+function focusAdd(cid){
+  var cat=document.querySelector('#editbody .cat[data-cid="'+cid+'"]');
+  if(!cat) return;
+  var slots=cat.querySelectorAll(".items .eitem .en");
+  var last=slots[slots.length-1];
+  if(!last) return;
+  last.contentEditable=true;
+  last.focus();
+  var rg=document.createRange(); rg.selectNodeContents(last); rg.collapse(false);
+  var sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(rg);
+}
+
 function renderEditor(){
   save();
   var b=document.getElementById("editbody"); b.innerHTML="";
@@ -661,6 +675,7 @@ function renderEditor(){
   bl.onclick=function(){ bin.classList.toggle("on"); };
   b.appendChild(bl); b.appendChild(bin);
   renderBin();
+  if(pendingFocus){ var c=pendingFocus; pendingFocus=null; focusAdd(c); }
 }
 function renderBin(){
   var bin=document.getElementById("bin"); if(!bin)return;
@@ -677,11 +692,19 @@ function renderBin(){
 function mkCat(c,inBin){
   var w=document.createElement("div"); w.className="cat"; w.dataset.cid=c.id;
   var h=document.createElement("div");
-  h.className="catname"; h.contentEditable=!inBin; h.dataset.ph="name category";
+  h.className="catname"; h.contentEditable=!inBin; h.dataset.ph="type category name";
   h.textContent=c.name;
   h.addEventListener("blur",function(){
     var v=h.textContent.trim();
     if(v==="") killCat(c); else { c.name=v; save(); }
+  });
+  h.addEventListener("keydown",function(ev){
+    if(!isEnter(ev)) return;
+    ev.preventDefault();                     // one-line field: never insert a break
+    var v=h.textContent.trim();
+    if(v===""){ h.blur(); return; }
+    c.name=v; save();
+    focusAdd(c.id);
   });
   w.appendChild(h);
   var box=document.createElement("div"); box.className="items"; box.dataset.for=c.id;
@@ -697,6 +720,13 @@ function mkCat(c,inBin){
       if(found){ it=found.item; it.live=true; deleted.splice(deleted.indexOf(found),1); }
       else { it={id:uid++,name:v,pri:false,live:true}; allItems.push(it); }
       c.items.push(it); an.textContent=""; renderEditor();
+    });
+    an.addEventListener("keydown",function(ev){
+      if(!isEnter(ev)) return;
+      ev.preventDefault();
+      if(an.textContent.trim()===""){ an.blur(); return; }
+      pendingFocus=c.id;    // the blur handler re-renders; land on the new slot
+      an.blur();
     });
     add.appendChild(an); box.appendChild(add);
   }
@@ -716,6 +746,15 @@ function mkItem(it,c,inBin){
     var v=n.textContent.trim();
     if(v===""){ killItem(it,c); }
     else { it.name=v; save(); }
+  });
+  n.addEventListener("keydown",function(ev){
+    if(!isEnter(ev)) return;
+    ev.preventDefault();
+    var v=n.textContent.trim();
+    if(v===""){ n.blur(); return; }
+    it.name=v; save();
+    n.contentEditable=false;
+    focusAdd(c.id);
   });
   r.appendChild(n); r.appendChild(s);
   if(!inBin) bindDrag(r,it,c,false,n);
