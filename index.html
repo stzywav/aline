@@ -204,6 +204,7 @@
     background:none;border:none;cursor:pointer;padding:8px 16px;
     font-family:inherit;font-weight:700;letter-spacing:-.015em;text-transform:lowercase;
     font-size:23px;line-height:1.16;color:var(--ink);opacity:.45;
+    touch-action:none;
   }
 </style>
 </head>
@@ -266,6 +267,7 @@
     <div class="grid" id="calgrid"></div>
   </div>
   <div class="exp"><button id="exportbtn">export</button></div>
+  <input type="file" id="importfile" accept="application/json,.json" style="display:none">
 </div>
 
 <script>
@@ -978,25 +980,93 @@ function renderCal(){
 }
 function dot(){var d=document.createElement("div");d.className="dot";return d;}
 
-document.getElementById("exportbtn").addEventListener("click",function(){
-  var data={
-    template: template.map(function(c){
-      return {name:c.name, items:c.items.map(function(i){return {name:i.name,priority:i.pri};})};
-    }),
-    entries: order.map(function(k){
-      var e=entries[k];
-      return {
-        date:k,
-        xp:entryXP(e),
-        checked:Object.keys(e.checked).map(function(id){var it=itemById(id);return it?it.name:null;}).filter(Boolean),
-        promises:e.inherited.map(function(p){return {text:p.text,kept:p.checked};})
-      };
-    })
-  };
+/* ---- export / import ----
+   tap  = export a full-fidelity backup
+   hold = import one back                                        */
+function exportNow(){
+  var data={ format:"align", v:1, exported:dkey(TODAY), state:serialize() };
   var blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
   var a=document.createElement("a");
   a.href=URL.createObjectURL(blob); a.download="align-"+dkey(TODAY)+".json"; a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},2000);
+}
+
+function importLegacy(o){
+  // the earlier export wrote names rather than ids — rebuild identities from scratch
+  var n=1, items=[], byName={}, tmpl=[];
+  (o.template||[]).forEach(function(c){
+    var cat={id:"c"+(n++), name:c.name||"", items:[]};
+    (c.items||[]).forEach(function(i){
+      var it={id:n++, name:i.name, pri:!!i.priority, live:true};
+      items.push(it); cat.items.push(it); byName[i.name]=it;
+    });
+    tmpl.push(cat);
+  });
+  var ent={}, ord=[];
+  (o.entries||[]).slice().sort(function(a,b){return a.date<b.date?-1:1;}).forEach(function(e){
+    var ck={};
+    (e.checked||[]).forEach(function(nm){ if(byName[nm]) ck[byName[nm].id]=true; });
+    var oc=0;
+    var inh=(e.promises||[]).map(function(p){
+      var q={text:p.text, checked:!!p.kept};
+      if(q.checked){ oc++; q.o=oc; }
+      return q;
+    });
+    ent[e.date]={date:e.date,checked:ck,inherited:inh,written:[],oc:oc,journaled:true};
+    ord.push(e.date);
+  });
+  template=tmpl; allItems=items; deleted=[]; entries=ent; order=ord; uid=n+1;
+  return true;
+}
+
+function importFrom(obj){
+  if(!obj || typeof obj!=="object") return false;
+  if(obj.state && obj.state.items){ hydrate(obj.state); return true; }   // current format
+  if(obj.items && obj.template){ hydrate(obj); return true; }            // bare state
+  if(obj.template && obj.entries) return importLegacy(obj);              // older export
+  return false;
+}
+
+var fileEl=document.getElementById("importfile");
+fileEl.addEventListener("change",function(){
+  var f=fileEl.files && fileEl.files[0];
+  fileEl.value="";
+  if(!f) return;
+  var r=new FileReader();
+  r.onload=function(){
+    var obj;
+    try{ obj=JSON.parse(r.result); }
+    catch(e){ alert("that file isn't readable json"); return; }
+    var n=(obj && obj.order && obj.order.length) ||
+          (obj && obj.state && obj.state.order && obj.state.order.length) ||
+          (obj && obj.entries && obj.entries.length) || 0;
+    if(!confirm("replace everything in align with this file?\n\n"+n+" entries\n\nthis cannot be undone."))
+      return;
+    if(!importFrom(obj)){ alert("that doesn't look like an align export"); return; }
+    openKey=null; cameFrom="home";
+    save();
+    show("home");
+    alert("imported.");
+  };
+  r.readAsText(f);
 });
+
+(function(){
+  var el=document.getElementById("exportbtn"), tmr=null, held=false;
+  el.addEventListener("pointerdown",function(e){
+    e.preventDefault(); held=false;
+    try{el.setPointerCapture(e.pointerId);}catch(_){}
+    tmr=setTimeout(function(){ held=true; buzz(); fileEl.click(); },600);
+  });
+  el.addEventListener("pointerup",function(e){
+    e.preventDefault();
+    if(tmr){clearTimeout(tmr);tmr=null;}
+    if(!held) exportNow();
+    held=false;
+  });
+  el.addEventListener("pointercancel",function(){if(tmr){clearTimeout(tmr);tmr=null;}held=false;});
+  el.addEventListener("contextmenu",function(e){e.preventDefault();});
+})();
 
 if("serviceWorker" in navigator){
   window.addEventListener("load",function(){
