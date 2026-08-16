@@ -76,7 +76,9 @@
   .scroll::-webkit-scrollbar{display:none}
 
   /* ---------- home ---------- */
-  #home .mid{flex:1;display:flex;align-items:center;justify-content:center}
+  #home .mid,#imp .mid{flex:1;display:flex;align-items:center;justify-content:center}
+  label.align{display:inline-block}
+  #impcancel{cursor:pointer}
   .align{
     font-size:clamp(34px,9.5vw,44px);line-height:1;color:var(--ink);
     background:none;border:none;font-family:inherit;font-weight:700;letter-spacing:-.015em;
@@ -201,6 +203,10 @@
   .dot.hit span{display:block;color:var(--paper);font-size:clamp(10px,3vw,13px);line-height:1}
   .cell.blank .dot{display:none}
   .exp{text-align:center;padding-top:26px;flex:0 0 auto}
+  .exp .sep{
+    font-family:inherit;font-weight:700;letter-spacing:-.015em;
+    font-size:23px;line-height:1.16;color:var(--ink);opacity:.45;padding:0 4px;
+  }
   .exp button{
     background:none;border:none;cursor:pointer;padding:8px 16px;
     font-family:inherit;font-weight:700;letter-spacing:-.015em;text-transform:lowercase;
@@ -267,8 +273,20 @@
     <div class="dow"><span>m</span><span>t</span><span>w</span><span>t</span><span>f</span><span>s</span><span>s</span></div>
     <div class="grid" id="calgrid"></div>
   </div>
-  <div class="exp"><button id="exportbtn">export</button></div>
+  <div class="exp">
+    <button id="importbtn">import</button><span class="sep">/</span><button id="exportbtn">export</button>
+  </div>
   <input type="file" id="importfile" accept="application/json,.json" style="display:none">
+</div>
+
+<!-- ============ import ============ -->
+<div class="screen" id="imp">
+  <div class="top"><span></span><button class="star flipper">&#42;</button></div>
+  <div class="mid">
+    <label class="align" id="imppick" for="importfile">import</label>
+    <button class="align" id="impword">export first</button>
+  </div>
+  <div class="hint" id="impcancel">cancel</div>
 </div>
 
 <script>
@@ -459,7 +477,7 @@ function paint(id){
   el.classList.add("on"); el.classList.remove("fade"); void el.offsetWidth; el.classList.add("fade");
 }
 function show(id){
-  overlay = (id==="entry"||id==="editor") ? id : null;
+  overlay = (id==="entry"||id==="editor"||id==="imp") ? id : null;
   if(!overlay) pos=SCREENS.indexOf(id);
   if(id==="lack"){ lackFilter=-1; renderLack(); }
   if(id==="multi")  renderMulti();
@@ -477,13 +495,18 @@ function step(dir){
 /* swipes */
 var sx=0,sy=0,st=0,tracking=false;
 document.addEventListener("touchstart",function(e){
-  if(overlay) return;
+  if(overlay && overlay!=="imp") return;
   var t=e.touches[0]; sx=t.clientX; sy=t.clientY; st=Date.now(); tracking=true;
 },{passive:true});
 document.addEventListener("touchend",function(e){
-  if(!tracking||overlay) return; tracking=false;
+  if(!tracking) return; tracking=false;
   var t=e.changedTouches[0], dx=t.clientX-sx, dy=t.clientY-sy;
   if(Date.now()-st>700) return;
+  if(overlay==="imp"){
+    if(dx>52 && Math.abs(dx)>Math.abs(dy)) show("cal");   // swipe right cancels
+    return;
+  }
+  if(overlay) return;
   if(Math.abs(dx)>52 && Math.abs(dx)>Math.abs(dy)){ step(dx<0?1:-1); return; }
   if(SCREENS[pos]==="cal" && Math.abs(dy)>52 && Math.abs(dy)>Math.abs(dx)){
     calShift(dy<0?1:-1);
@@ -1150,61 +1173,69 @@ function importFrom(obj){
 }
 
 var fileEl=document.getElementById("importfile");
+
+/* ---- import walk: export first -> import -> confirm import ---- */
+var impStep="pick", impData=null;
+
+function hasHistory(){
+  return order.some(function(k){ var e=entries[k]; return e && e.journaled; });
+}
+function renderImp(){
+  var pick=document.getElementById("imppick"), word=document.getElementById("impword");
+  if(impStep==="pick"){
+    pick.style.display=""; word.style.display="none";
+  } else {
+    pick.style.display="none"; word.style.display="";
+    word.textContent = impStep==="backup"  ? "export first"
+                     : impStep==="confirm" ? "confirm import"
+                     : "wrong file";
+  }
+}
+function startImport(){
+  // nothing to lose on an empty app, so skip the backup step entirely
+  impStep = hasHistory() ? "backup" : "pick";
+  impData = null;
+  renderImp();
+  show("imp");
+}
+
+document.getElementById("impword").addEventListener("click",function(){
+  if(impStep==="backup"){
+    exportNow();     // ios reports nothing about the share sheet, so we advance regardless
+    impStep="pick"; renderImp();
+  } else if(impStep==="confirm"){
+    if(!importFrom(impData)){ impStep="bad"; impData=null; renderImp(); return; }
+    openKey=null; openSnap=null; cameFrom="home"; impData=null;
+    save();
+    show("home");
+  }
+  // "wrong file" just sits until you cancel
+});
+
+document.getElementById("impcancel").addEventListener("click",function(){ show("cal"); });
+
+// the pick step is a <label for>, so ios opens the picker natively — no gesture timing to get wrong
 fileEl.addEventListener("change",function(){
   var f=fileEl.files && fileEl.files[0];
   fileEl.value="";
   if(!f) return;
   var r=new FileReader();
   r.onload=function(){
-    var obj;
-    try{ obj=JSON.parse(r.result); }
-    catch(e){ alert("that file isn't readable json"); return; }
-    var n=(obj && obj.order && obj.order.length) ||
-          (obj && obj.state && obj.state.order && obj.state.order.length) ||
-          (obj && obj.entries && obj.entries.length) || 0;
-    if(!confirm("replace everything in align with this file?\n\n"+n+" entries\n\nthis cannot be undone."))
-      return;
-    if(!importFrom(obj)){ alert("that doesn't look like an align export"); return; }
-    openKey=null; cameFrom="home";
-    save();
-    show("home");
-    alert("imported.");
+    var obj=null;
+    try{ obj=JSON.parse(r.result); }catch(e){ obj=null; }
+    var ok = obj && typeof obj==="object" && (
+      (obj.state && obj.state.items) || (obj.items && obj.template) || (obj.template && obj.entries)
+    );
+    if(!ok){ impStep="bad"; impData=null; }
+    else   { impStep="confirm"; impData=obj; }
+    renderImp();
   };
+  r.onerror=function(){ impStep="bad"; impData=null; renderImp(); };
   r.readAsText(f);
 });
 
-(function(){
-  var el=document.getElementById("exportbtn"), tmr=null, armed=false;
-
-  // iOS only opens a file picker from a real gesture. a setTimeout is not one —
-  // so the timer just arms the hold, and the picker opens on release.
-  function startHold(){
-    armed=false;
-    clearTimeout(tmr);
-    tmr=setTimeout(function(){ armed=true; buzz(); },600);
-  }
-  function stopHold(){ clearTimeout(tmr); tmr=null; }
-  function abortHold(){ stopHold(); armed=false; }
-
-  el.addEventListener("touchstart",startHold,{passive:true});
-  el.addEventListener("touchend",function(e){
-    stopHold();
-    if(!armed) return;                 // short tap: let the click handler export
-    armed=false;
-    e.preventDefault();                // suppress the synthetic click so export won't also run
-    fileEl.click();                    // touchend carries user activation, so iOS allows this
-  });
-  el.addEventListener("touchcancel",abortHold);
-  el.addEventListener("pointerdown",function(e){ if(e.pointerType==="mouse") startHold(); });
-  el.addEventListener("pointerup",function(e){ if(e.pointerType==="mouse") stopHold(); });
-  el.addEventListener("pointercancel",abortHold);
-
-  el.addEventListener("click",function(){
-    if(armed){ armed=false; fileEl.click(); }   // mouse path
-    else exportNow();
-  });
-  el.addEventListener("contextmenu",function(e){e.preventDefault();});
-})();
+document.getElementById("importbtn").addEventListener("click",startImport);
+document.getElementById("exportbtn").addEventListener("click",exportNow);
 
 if("serviceWorker" in navigator){
   window.addEventListener("load",function(){
