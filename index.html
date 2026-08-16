@@ -159,6 +159,7 @@
 
   /* ---------- stats ---------- */
   .title{text-align:center;font-size:19px;color:var(--ink);opacity:.9;margin-bottom:26px;flex:0 0 auto}
+  #lacktitle{cursor:pointer}
   .lrow{
     display:flex;justify-content:space-between;align-items:baseline;gap:14px;
     font-size:clamp(19px,5.2vw,23px);line-height:1.42;color:var(--ink);
@@ -242,7 +243,7 @@
 <!-- ============ lack rank ============ -->
 <div class="screen" id="lack">
   <div class="top"><span></span><button class="star flipper">&#42;</button></div>
-  <div class="title">lack rank</div>
+  <div class="title" id="lacktitle">lack rank</div>
   <div class="scroll" id="lackbody"></div>
 </div>
 
@@ -339,6 +340,19 @@ function hydrate(o){
   }).filter(Boolean);
   entries = o.entries || {};
   order   = o.order   || [];
+
+  // one-time backfill: older data recorded only that a box was checked, not what
+  // it paid. stamp those from today's flags; anything already numeric is left alone.
+  Object.keys(entries).forEach(function(k){
+    var e=entries[k]; if(!e||!e.checked) return;
+    Object.keys(e.checked).forEach(function(id){
+      if(e.checked[id]===true){
+        var it=by[id];
+        e.checked[id]= it && it.pri ? 2 : 1;
+      }
+    });
+  });
+
   if(o.light) document.body.classList.add("light");
 }
 function save(){
@@ -352,14 +366,36 @@ function save(){
 /* ================= state ================= */
 var template=[], allItems=[], deleted=[], entries={}, order=[], uid=1;
 
+/* ================= naming ================= */
+// case and whitespace are accidents; everything else is deliberate
+function norm(s){ return String(s==null?"":s).replace(/\s+/g,"").toLowerCase(); }
+function liveMatch(text,skipId){
+  var t=norm(text); if(!t) return null;
+  for(var i=0;i<allItems.length;i++){
+    var it=allItems[i];
+    if(it.live && it.id!==skipId && norm(it.name)===t) return it;
+  }
+  return null;
+}
+function deadMatch(text){
+  var t=norm(text); if(!t) return null;
+  for(var i=0;i<deleted.length;i++){
+    var d=deleted[i];
+    if(d.kind==="item" && norm(d.item.name)===t) return d;
+  }
+  return null;
+}
+
 /* ================= xp ================= */
 function itemById(id){for(var i=0;i<allItems.length;i++){if(allItems[i].id==+id)return allItems[i];}return null;}
 function entryXP(e){
   var x=e.journaled?5:0;
   Object.keys(e.checked).forEach(function(id){
-    if(!e.checked[id])return;
+    var v=e.checked[id];
+    if(!v)return;
     var it=itemById(id); if(!it||!it.live)return;
-    x += it.pri?2:1;
+    // stamped at the time it was earned; `true` is pre-stamp data
+    x += (typeof v==="number") ? v : (it.pri?2:1);
   });
   var made=e.inherited.length, kept=e.inherited.filter(function(p){return p.checked;}).length;
   x += kept;
@@ -380,7 +416,7 @@ function neglect(){
       if(e.checked[it.id]) break;
       run++;
     }
-    out.push({name:it.name,n:run});
+    out.push({id:it.id,name:it.name,n:run});
   });
   out.sort(function(a,b){return b.n-a.n;});
   return out;
@@ -425,7 +461,7 @@ function paint(id){
 function show(id){
   overlay = (id==="entry"||id==="editor") ? id : null;
   if(!overlay) pos=SCREENS.indexOf(id);
-  if(id==="lack")   renderLack();
+  if(id==="lack"){ lackFilter=-1; renderLack(); }
   if(id==="multi")  renderMulti();
   if(id==="cal")    renderCal();
   if(id==="entry")  renderEntry();
@@ -491,13 +527,46 @@ function bindStar(el,onTap){
   el.addEventListener("pointercancel",function(){if(tmr){clearTimeout(tmr);tmr=null;}held=false;});
   el.addEventListener("contextmenu",function(e){e.preventDefault();});
 }
+document.getElementById("lacktitle").addEventListener("click",function(){
+  var cats=lackCats();
+  lackFilter = (lackFilter+1 >= cats.length) ? -1 : lackFilter+1;
+  renderLack();
+});
+
 bindStar(document.getElementById("homestar"),null);
 document.querySelectorAll(".star.flipper").forEach(function(el){
   bindStar(el,function(){ show("home"); });
 });
 
 /* ================= entry ================= */
-var openKey=null, moved=false, cameFrom="home";
+var openKey=null, moved=false, cameFrom="home", openSnap=null;
+
+// a promise and a template item of the same name are one fact, not two.
+// at save: if exactly one of the pair moved since opening, the other follows it.
+function snapshot(e){
+  if(!e) return null;
+  var c={};
+  Object.keys(e.checked).forEach(function(id){ c[id]=true; });
+  return { checked:c, promises:e.inherited.map(function(p){return !!p.checked;}) };
+}
+function reconcile(e){
+  if(!e || !openSnap) return;
+  e.inherited.forEach(function(p,i){
+    var it=liveMatch(p.text);
+    if(!it) return;
+    var wasP=!!openSnap.promises[i], nowP=!!p.checked;
+    var wasI=!!openSnap.checked[it.id], nowI=!!e.checked[it.id];
+    var movedP=(wasP!==nowP), movedI=(wasI!==nowI);
+    if(movedP===movedI) return;              // both moved, or neither — leave it
+    if(movedP){
+      if(nowP) e.checked[it.id]=(it.pri?2:1); else delete e.checked[it.id];
+    } else {
+      p.checked=nowI;
+      if(!nowI) p.o=0;
+      else { e.oc=(e.oc||0)+1; p.o=e.oc; }
+    }
+  });
+}
 
 function ensureToday(){
   var k=dkey(TODAY);
@@ -514,6 +583,7 @@ function isLatest(k){return order[order.length-1]===k;}
 function renderEntry(){
   if(!openKey) openKey=ensureToday();
   var e=entries[openKey], body=document.getElementById("entrybody");
+  if(!openSnap || openSnap.key!==openKey){ openSnap=snapshot(e); openSnap.key=openKey; }
   body.innerHTML="";
 
   // date
@@ -545,7 +615,7 @@ function renderEntry(){
     list.sort(function(a,b){return widthOf(a.name,a.pri)-widthOf(b.name,b.pri);});
     list.forEach(function(it){
       body.appendChild(mkRow(it.name, !!e.checked[it.id], it.pri, function(on){
-        if(on) e.checked[it.id]=true; else delete e.checked[it.id];
+        if(on) e.checked[it.id]=(it.pri?2:1); else delete e.checked[it.id];
         refreshTotal(); save();
       }));
     });
@@ -646,9 +716,12 @@ function refreshTotal(){
 function commitEntry(){
   dismissKb();
   var e=entries[openKey];
-  if(e) e.journaled=true;   // safety net: never lose the xp to forgetting
+  if(e){
+    reconcile(e);
+    e.journaled=true;       // safety net: never lose the xp to forgetting
+  }
   save();
-  var back=cameFrom; openKey=null; cameFrom="home";
+  var back=cameFrom; openKey=null; openSnap=null; cameFrom="home";
   show(back==="cal"?"cal":"home");
 }
 bindStar(document.getElementById("entrystar"),commitEntry);
@@ -716,12 +789,12 @@ function mkCat(c,inBin){
     var an=document.createElement("div"); an.className="en"; an.contentEditable=true; an.dataset.ph="+";
     an.addEventListener("blur",function(){
       var v=an.textContent.trim(); if(!v)return;
-      var found=null;
-      deleted.forEach(function(d){ if(d.kind==="item"&&d.item.name===v) found=d; });
-      var it;
-      if(found){ it=found.item; it.live=true; deleted.splice(deleted.indexOf(found),1); }
+      an.textContent="";
+      if(liveMatch(v)){ renderEditor(); return; }   // already on the list — drop it
+      var found=deadMatch(v), it;
+      if(found){ it=found.item; it.live=true; it.name=v; deleted.splice(deleted.indexOf(found),1); }
       else { it={id:uid++,name:v,pri:false,live:true}; allItems.push(it); }
-      c.items.push(it); an.textContent=""; renderEditor();
+      c.items.push(it); renderEditor();
     });
     an.addEventListener("keydown",function(ev){
       if(!isEnter(ev)) return;
@@ -742,26 +815,59 @@ function mkItem(it,c,inBin){
   var s=document.createElement("div"); s.className="st";
   var ng=neglect().filter(function(x){return x.name===it.name;})[0];
   s.textContent=(ng && ng.n>0)?ng.n:"";
-  n.addEventListener("focus",function(){ n.dataset.was=it.name; });
+  n.addEventListener("focus",function(){ n.dataset.was=it.name; n.dataset.emptied=""; });
+  n.addEventListener("input",function(){
+    // wiping the field is the signal that this is a replacement, not a rename
+    if(n.textContent.trim()==="") n.dataset.emptied="1";
+  });
   n.addEventListener("blur",function(){
     n.contentEditable=false;
-    var v=n.textContent.trim();
-    if(v===""){ killItem(it,c); }
-    else { it.name=v; save(); }
+    commitName(n,it,c);
   });
   n.addEventListener("keydown",function(ev){
     if(!isEnter(ev)) return;
     ev.preventDefault();
-    var v=n.textContent.trim();
-    if(v===""){ n.blur(); return; }
-    it.name=v; save();
+    if(n.textContent.trim()===""){ n.blur(); return; }
     n.contentEditable=false;
-    focusAdd(c.id);
+    if(commitName(n,it,c)) focusAdd(c.id);
   });
   r.appendChild(n); r.appendChild(s);
   if(!inBin) bindDrag(r,it,c,false,n);
   return r;
 }
+// returns false if the edit was rejected (duplicate) and the row was rebuilt
+function commitName(n,it,c){
+  var v=n.textContent.trim();
+  var was=n.dataset.was!=null?n.dataset.was:it.name;
+  var emptied=n.dataset.emptied==="1";
+
+  if(v===""){ killItem(it,c); return false; }
+  if(norm(v)===norm(was) && !emptied){ it.name=v; save(); return true; }
+
+  var clash=liveMatch(v,emptied?null:it.id);
+  if(clash){
+    // an item by that name is already live. the one with history wins.
+    if(emptied){ killItem(it,c); }      // you replaced it: old one goes to the bin
+    else { n.textContent=was; }         // you renamed it: put the name back
+    renderEditor();
+    return false;
+  }
+
+  if(emptied){
+    // treat as delete-then-create, so the old name stays retrievable in the bin
+    killItem(it,c);
+    var back=deadMatch(v), fresh;
+    if(back){ fresh=back.item; fresh.live=true; fresh.name=v; deleted.splice(deleted.indexOf(back),1); }
+    else { fresh={id:uid++,name:v,pri:false,live:true}; allItems.push(fresh); }
+    c.items.push(fresh);
+    renderEditor();
+    return false;
+  }
+
+  it.name=v; save();
+  return true;
+}
+
 function killItem(it,c){
   it.live=false; it.deadName=it.name;
   var i=c.items.indexOf(it); if(i>=0)c.items.splice(i,1);
@@ -850,6 +956,7 @@ function bindDrag(row,it,cat,inBin,nameEl){
       var tc=null; template.forEach(function(c){ if(c.id===target.dataset.cid) tc=c; });
       if(tc){
         if(inBin){
+          if(liveMatch(it.name)){ renderEditor(); return; }   // name is taken; stays in the bin
           var d=null; deleted.forEach(function(z){ if(z.kind==="item"&&z.item===it) d=z; });
           if(d){ deleted.splice(deleted.indexOf(d),1); it.live=true; tc.items.push(it); }
         } else if(tc!==cat){
@@ -924,9 +1031,21 @@ bindStar(document.getElementById("editstar"),function(){
 });
 
 /* ================= stats render ================= */
+var lackFilter=-1;   // -1 = everything; otherwise an index into lackCats()
+function lackCats(){
+  return template.filter(function(c){
+    return c.items.some(function(i){ return i.live; });
+  });
+}
 function renderLack(){
   var b=document.getElementById("lackbody"); b.innerHTML="";
-  neglect().forEach(function(o,i){
+  var cats=lackCats();
+  if(lackFilter>=cats.length) lackFilter=-1;
+  var cat = lackFilter<0 ? null : cats[lackFilter];
+  document.getElementById("lacktitle").textContent = cat ? cat.name : "lack rank";
+  var only=null;
+  if(cat){ only={}; cat.items.forEach(function(i){ if(i.live) only[i.id]=true; }); }
+  neglect().filter(function(o){ return !only || only[o.id]; }).forEach(function(o,i){
     var r=document.createElement("div"); r.className="lrow";
     r.style.opacity = i<3 ? 1 : Math.max(0.2, 0.8*Math.pow(0.95, i-3));
     var n=document.createElement("div"); n.className="n"; n.textContent=o.name;
@@ -1005,7 +1124,10 @@ function importLegacy(o){
   var ent={}, ord=[];
   (o.entries||[]).slice().sort(function(a,b){return a.date<b.date?-1:1;}).forEach(function(e){
     var ck={};
-    (e.checked||[]).forEach(function(nm){ if(byName[nm]) ck[byName[nm].id]=true; });
+    (e.checked||[]).forEach(function(nm){
+      var it=byName[nm];
+      if(it) ck[it.id]= it.pri?2:1;   // stamp from the flags in the file
+    });
     var oc=0;
     var inh=(e.promises||[]).map(function(p){
       var q={text:p.text, checked:!!p.kept};
