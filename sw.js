@@ -1,6 +1,6 @@
 /* align — offline shell.
    Caches the app itself. Journal data lives in IndexedDB and is never touched here. */
-const CACHE = "align-v5";
+const CACHE = "align-v6";
 const FILES = [
   "./",
   "./index.html",

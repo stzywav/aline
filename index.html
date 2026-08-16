@@ -1174,19 +1174,35 @@ fileEl.addEventListener("change",function(){
 });
 
 (function(){
-  var el=document.getElementById("exportbtn"), tmr=null, held=false;
-  el.addEventListener("pointerdown",function(e){
-    e.preventDefault(); held=false;
-    try{el.setPointerCapture(e.pointerId);}catch(_){}
-    tmr=setTimeout(function(){ held=true; buzz(); fileEl.click(); },600);
+  var el=document.getElementById("exportbtn"), tmr=null, armed=false;
+
+  // iOS only opens a file picker from a real gesture. a setTimeout is not one —
+  // so the timer just arms the hold, and the picker opens on release.
+  function startHold(){
+    armed=false;
+    clearTimeout(tmr);
+    tmr=setTimeout(function(){ armed=true; buzz(); },600);
+  }
+  function stopHold(){ clearTimeout(tmr); tmr=null; }
+  function abortHold(){ stopHold(); armed=false; }
+
+  el.addEventListener("touchstart",startHold,{passive:true});
+  el.addEventListener("touchend",function(e){
+    stopHold();
+    if(!armed) return;                 // short tap: let the click handler export
+    armed=false;
+    e.preventDefault();                // suppress the synthetic click so export won't also run
+    fileEl.click();                    // touchend carries user activation, so iOS allows this
   });
-  el.addEventListener("pointerup",function(e){
-    e.preventDefault();
-    if(tmr){clearTimeout(tmr);tmr=null;}
-    if(!held) exportNow();
-    held=false;
+  el.addEventListener("touchcancel",abortHold);
+  el.addEventListener("pointerdown",function(e){ if(e.pointerType==="mouse") startHold(); });
+  el.addEventListener("pointerup",function(e){ if(e.pointerType==="mouse") stopHold(); });
+  el.addEventListener("pointercancel",abortHold);
+
+  el.addEventListener("click",function(){
+    if(armed){ armed=false; fileEl.click(); }   // mouse path
+    else exportNow();
   });
-  el.addEventListener("pointercancel",function(){if(tmr){clearTimeout(tmr);tmr=null;}held=false;});
   el.addEventListener("contextmenu",function(e){e.preventDefault();});
 })();
 
