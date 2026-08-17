@@ -63,11 +63,6 @@
     font-family:inherit;font-weight:700;cursor:pointer;padding:2px 2px 8px 10px;touch-action:none}
   .plus{font-size:30px;line-height:1;color:var(--grey2);background:none;border:none;
     font-family:inherit;font-weight:700;cursor:pointer;padding:2px 10px 8px 2px}
-  .xkill{font-size:30px;line-height:1;color:var(--grey2);background:none;border:none;
-    font-family:inherit;font-weight:700;padding:2px 2px 8px 10px;opacity:0;pointer-events:none;
-    transition:opacity .15s ease}
-  .xkill.show{opacity:1}
-  .xkill.hot{color:var(--ink)}
 
   .scroll{
     flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;min-height:0;
@@ -152,6 +147,7 @@
     color:var(--ink);opacity:.9;text-transform:lowercase;
   }
   .cat.hot .catname{opacity:.55}
+  .cat.lift{opacity:.35}
   .binlabel{
     font-size:14px;font-weight:500;color:var(--grey2);cursor:pointer;
     margin-top:10px;text-transform:lowercase;
@@ -238,10 +234,7 @@
 <div class="screen" id="editor">
   <div class="top">
     <button class="plus" id="plusbtn">+</button>
-    <div style="display:flex;align-items:flex-start">
-      <button class="xkill" id="xkill">&#215;</button>
-      <button class="star" id="editstar">&#42;</button>
-    </div>
+    <button class="star" id="editstar">&#42;</button>
   </div>
   <div class="scroll" id="editbody"></div>
 </div>
@@ -359,16 +352,18 @@ function hydrate(o){
   entries = o.entries || {};
   order   = o.order   || [];
 
-  // one-time backfill: older data recorded only that a box was checked, not what
-  // it paid. stamp those from today's flags; anything already numeric is left alone.
+  // one-time backfill for data written before entries recorded any of this.
+  // xp: stamp from today's flags. presence: today's template, the only guess available.
+  var guess=allItems.filter(function(i){return i.live;}).map(function(i){return i.id;});
   Object.keys(entries).forEach(function(k){
-    var e=entries[k]; if(!e||!e.checked) return;
-    Object.keys(e.checked).forEach(function(id){
+    var e=entries[k]; if(!e) return;
+    if(e.checked) Object.keys(e.checked).forEach(function(id){
       if(e.checked[id]===true){
         var it=by[id];
         e.checked[id]= it && it.pri ? 2 : 1;
       }
     });
+    if(!e.present) e.present=guess.slice();
   });
 
   if(o.light) document.body.classList.add("light");
@@ -411,9 +406,10 @@ function entryXP(e){
   Object.keys(e.checked).forEach(function(id){
     var v=e.checked[id];
     if(!v)return;
-    var it=itemById(id); if(!it||!it.live)return;
-    // stamped at the time it was earned; `true` is pre-stamp data
-    x += (typeof v==="number") ? v : (it.pri?2:1);
+    // stamped at the time it was earned — deleting an item never unearns it
+    if(typeof v==="number"){ x += v; return; }
+    var it=itemById(id); if(!it)return;          // pre-stamp fallback only
+    x += it.pri?2:1;
   });
   var made=e.inherited.length, kept=e.inherited.filter(function(p){return p.checked;}).length;
   x += kept;
@@ -425,13 +421,21 @@ function totalXP(){var t=0;order.forEach(function(k){var e=entries[k]; if(e&&e.j
 /* ================= stats ================= */
 function neglect(){
   var out=[];
+  // presence sets, once, rather than per item per entry
+  var sets=order.map(function(k){
+    var e=entries[k];
+    if(!e || !e.journaled) return null;
+    var m={}; presentIn(e).forEach(function(id){ m[id]=true; });
+    return {e:e, m:m};
+  });
   allItems.forEach(function(it){
     if(!it.live)return;
     var run=0;
-    for(var i=order.length-1;i>=0;i--){
-      var e=entries[order[i]];
-      if(!e || !e.journaled) continue;
-      if(e.checked[it.id]) break;
+    for(var i=sets.length-1;i>=0;i--){
+      var q=sets[i];
+      if(!q) continue;
+      if(!q.m[it.id]) continue;              // wasn't on the list that day
+      if(q.e.checked[it.id]) break;
       run++;
     }
     out.push({id:it.id,name:it.name,n:run});
@@ -464,8 +468,14 @@ function accuracy(){
 
 /* ================= pixel width sort ================= */
 var cv=document.createElement("canvas"), cx=cv.getContext("2d");
+function rowPx(big){
+  // mirrors the css: clamp(22px,6.2vw,27px) / clamp(24px,6.8vw,30px)
+  var w=window.innerWidth||390;
+  return big ? Math.min(30, Math.max(24, w*0.068))
+             : Math.min(27, Math.max(22, w*0.062));
+}
 function widthOf(s,big){
-  cx.font='700 '+(big?26:24)+'px "Helvetica Neue",Helvetica,Arial,sans-serif';
+  cx.font='700 '+rowPx(big)+'px "Helvetica Neue",Helvetica,Arial,sans-serif';
   return cx.measureText(s).width;
 }
 
@@ -522,9 +532,11 @@ alignBtn.addEventListener("pointerdown",function(e){
 });
 alignBtn.addEventListener("pointerup",function(e){
   e.preventDefault(); if(aTimer){clearTimeout(aTimer);aTimer=null;}
-  if(!aHeld){
-    var live=allItems.filter(function(i){return i.live;}).length;
-    if(!live && !template.length) show("editor");
+  // hiding #home fires pointercancel, which used to clear aHeld and let a stray
+  // release fall through to the entry screen. so require that we're still on home.
+  var stillHome=document.getElementById("home").classList.contains("on");
+  if(!aHeld && stillHome){
+    if(templateEmpty()) show("editor");          // nothing to record yet
     else { cameFrom="home"; show("entry"); }
   }
   aHeld=false;
@@ -591,12 +603,26 @@ function reconcile(e){
   });
 }
 
+function templateEmpty(){
+  return allItems.filter(function(i){return i.live;}).length===0;
+}
+function liveIds(){
+  return allItems.filter(function(i){return i.live;}).map(function(i){return i.id;});
+}
+// an entry records which items were on the list that day. while the date is still
+// today that record follows the template; after midnight it is never rewritten.
+function presentIn(e){
+  if(!e) return [];
+  if(e.date===dkey(TODAY)){ e.present=liveIds(); }
+  else if(!e.present){ e.present=liveIds(); }   // pre-capsule entry: best guess available
+  return e.present;
+}
 function ensureToday(){
   var k=dkey(TODAY);
   if(!entries[k]){
     var prev=order.length?entries[order[order.length-1]]:null;
     var inh=prev? prev.written.map(function(t){return{text:t,checked:false};}) : [];
-    entries[k]={date:k,checked:{},inherited:inh,written:[],oc:0,journaled:false};
+    entries[k]={date:k,checked:{},inherited:inh,written:[],oc:0,journaled:false,present:liveIds()};
     order.push(k);
   }
   return k;
@@ -633,7 +659,9 @@ function renderEntry(){
   }
 
   // two lists: priority first, then the rest — each sorted by pixel width
-  var live=allItems.filter(function(i){return i.live;});
+  var ids=presentIn(e), on={};
+  ids.forEach(function(id){ on[id]=true; });
+  var live=allItems.filter(function(i){ return on[i.id]; });
   function block(list){
     list.sort(function(a,b){return widthOf(a.name,a.pri)-widthOf(b.name,b.pri);});
     list.forEach(function(it){
@@ -739,6 +767,12 @@ function refreshTotal(){
 function commitEntry(){
   dismissKb();
   var e=entries[openKey];
+  if(e && templateEmpty() && !e.journaled){
+    // nothing on the list, so there is nothing to have journaled — drop the shell
+    delete entries[openKey];
+    var ix=order.indexOf(openKey); if(ix>=0) order.splice(ix,1);
+    openKey=null; openSnap=null; cameFrom="home"; save(); show("home"); return;
+  }
   if(e){
     reconcile(e);
     e.journaled=true;       // safety net: never lose the xp to forgetting
@@ -805,6 +839,7 @@ function mkCat(c,inBin){
     focusAdd(c.id);
   });
   w.appendChild(h);
+  if(!inBin) bindCat(h,c);
   var box=document.createElement("div"); box.className="items"; box.dataset.for=c.id;
   c.items.forEach(function(it){ if(it.live||inBin) box.appendChild(mkItem(it,c,inBin)); });
   if(!inBin){
@@ -906,49 +941,75 @@ function killCat(c){
 }
 
 /* drag + hold-to-priority */
-var xk=document.getElementById("xkill");
+var DEL_PX=70;   // a deliberate pull, not a flick
+
+/* rows in the editor:
+     tap the word          -> edit it
+     hold still 1.5s       -> priority
+     drag left past 70px   -> delete (slides off, lands in the bin)
+     drag right            -> pick up and move
+   vertical is left to the scroller. */
 function bindDrag(row,it,cat,inBin,nameEl){
-  var t0=0, holdT=null, armT=null, dragging=false, gh=null, armed=false,
+  var t0=0, holdT=null, mode="", gh=null,
       ox=0, oy=0, stray=false, prid=false, onWord=false;
 
-  function clearTimers(){ clearTimeout(holdT); clearTimeout(armT); }
+  function clearTimers(){ clearTimeout(holdT); }
   function unlock(){ row.style.touchAction=""; }
+  function reset(){
+    row.style.transform=""; row.style.opacity="";
+    row.classList.remove("lift");
+    if(gh){gh.remove();gh=null;}
+    document.querySelectorAll(".cat").forEach(function(c){c.classList.remove("hot");});
+  }
 
   function begin(x,y){
     t0=Date.now(); ox=x; oy=y;
-    armed=true; dragging=false; stray=false; prid=false;
+    mode=""; stray=false; prid=false;
     holdT=setTimeout(function(){
-      if(dragging||inBin) return;
+      if(mode||inBin) return;
       prid=true;
       it.pri=!it.pri; row.classList.toggle("pri",it.pri); buzz(); save();
     },1500);
   }
 
   function moved(x,y,ev){
-    var dx=Math.abs(x-ox), dy=Math.abs(y-oy);
-    if(dragging){ if(ev&&ev.cancelable) ev.preventDefault(); moveGhost(x,y); return; }
-    if(dx<14 && dy<14) return;      // tolerate thumb tremor during a still hold
-    stray=true;                     // any real movement rules out a tap
-    if(prid) return;                // priority already fired; don't also drag
-    // vertical movement belongs to the scroller; a sideways pull grabs the item
-    if(dy>dx) return;
-    dragging=true; clearTimeout(holdT);
+    var dx=x-ox, dy=y-oy;
+    if(mode==="del"){
+      if(ev&&ev.cancelable) ev.preventDefault();
+      var d=Math.min(0,dx);
+      row.style.transform="translateX("+d+"px)";
+      row.style.opacity=String(Math.max(0.05, 1-Math.abs(d)/DEL_PX));
+      return;
+    }
+    if(mode==="move"){ if(ev&&ev.cancelable) ev.preventDefault(); moveGhost(x,y); return; }
+
+    if(Math.abs(dx)<14 && Math.abs(dy)<14) return;   // thumb tremor during a hold
+    stray=true;
+    if(prid) return;
+    if(Math.abs(dy)>Math.abs(dx)) return;            // vertical belongs to the scroller
+
+    clearTimers();
+    row.style.touchAction="none";
     if(ev&&ev.cancelable) ev.preventDefault();
-    row.classList.add("lift");
-    gh=document.createElement("div"); gh.className="ghost"; gh.textContent=it.name;
-    document.body.appendChild(gh);
-    xk.classList.add("show");
-    moveGhost(x,y);
+
+    if(dx<0 && !inBin){
+      mode="del";
+      moved(x,y,ev);
+    } else {
+      mode="move";
+      row.classList.add("lift");
+      gh=document.createElement("div"); gh.className="ghost"; gh.textContent=it.name;
+      document.body.appendChild(gh);
+      moveGhost(x,y);
+    }
   }
 
   function moveGhost(x,y){
     if(!gh) return;
     gh.style.left=(x+12)+"px"; gh.style.top=(y-10)+"px";
     var over=document.elementFromPoint(x,y);
-    var onX = over && (over===xk || xk.contains(over));
-    xk.classList.toggle("hot",!!onX);
     document.querySelectorAll(".cat").forEach(function(c){c.classList.remove("hot");});
-    if(!onX && over){ var c=over.closest(".cat"); if(c) c.classList.add("hot"); }
+    if(over){ var c=over.closest(".cat"); if(c) c.classList.add("hot"); }
   }
 
   function startEdit(){
@@ -961,25 +1022,25 @@ function bindDrag(row,it,cat,inBin,nameEl){
 
   function end(x,y){
     clearTimers(); unlock();
-    if(dragging){ dragging=false; drop(x,y); return; }
-    if(prid){ prid=false; return; }               // that was a priority toggle, not a tap
-    if(!stray && onWord && Date.now()-t0 < 400) startEdit(); // tap on the word itself
+    if(mode==="del"){
+      mode="";
+      if(ox-x >= DEL_PX){ slideOut(row,function(){ killItem(it,cat); }); return; }
+      reset(); return;                        // not far enough — snap back
+    }
+    if(mode==="move"){ mode=""; drop(x,y); return; }
+    if(prid){ prid=false; return; }
+    if(!stray && onWord && Date.now()-t0 < 400) startEdit();
   }
 
   function drop(x,y){
-    row.classList.remove("lift");
-    if(gh){gh.remove();gh=null;}
-    xk.classList.remove("show","hot");
     var over=document.elementFromPoint(x,y);
-    var onX = over && (over===xk || xk.contains(over));
-    document.querySelectorAll(".cat").forEach(function(c){c.classList.remove("hot");});
-    if(onX && !inBin){ killItem(it,cat); return; }
+    reset();
     var target = over && over.closest(".cat");
     if(target){
       var tc=null; template.forEach(function(c){ if(c.id===target.dataset.cid) tc=c; });
       if(tc){
         if(inBin){
-          if(liveMatch(it.name)){ renderEditor(); return; }   // name is taken; stays in the bin
+          if(liveMatch(it.name)){ renderEditor(); return; }   // name taken; stays in the bin
           var d=null; deleted.forEach(function(z){ if(z.kind==="item"&&z.item===it) d=z; });
           if(d){ deleted.splice(deleted.indexOf(d),1); it.live=true; tc.items.push(it); }
         } else if(tc!==cat){
@@ -991,15 +1052,8 @@ function bindDrag(row,it,cat,inBin,nameEl){
     renderEditor();
   }
 
-  function abort(){
-    clearTimers(); unlock();
-    if(gh){gh.remove();gh=null;}
-    xk.classList.remove("show","hot");
-    document.querySelectorAll(".cat").forEach(function(c){c.classList.remove("hot");});
-    dragging=false; row.classList.remove("lift");
-  }
+  function abort(){ clearTimers(); unlock(); mode=""; reset(); }
 
-  /* touch (the real target) */
   row.addEventListener("touchstart",function(e){
     if(nameEl && nameEl.isContentEditable) return;
     var t=e.touches[0];
@@ -1014,7 +1068,6 @@ function bindDrag(row,it,cat,inBin,nameEl){
   });
   row.addEventListener("touchcancel",abort);
 
-  /* mouse fallback */
   row.addEventListener("pointerdown",function(e){
     if(e.pointerType!=="mouse") return;
     if(nameEl && nameEl.isContentEditable) return;
@@ -1023,18 +1076,125 @@ function bindDrag(row,it,cat,inBin,nameEl){
     begin(e.clientX,e.clientY);
   });
   row.addEventListener("pointermove",function(e){
-    if(e.pointerType!=="mouse") return;
-    moved(e.clientX,e.clientY,e);
+    if(e.pointerType!=="mouse") return; moved(e.clientX,e.clientY,e);
   });
   row.addEventListener("pointerup",function(e){
-    if(e.pointerType!=="mouse") return;
-    end(e.clientX,e.clientY);
+    if(e.pointerType!=="mouse") return; end(e.clientX,e.clientY);
   });
   row.addEventListener("pointercancel",function(e){
     if(e.pointerType!=="mouse") return; abort();
   });
-
   row.addEventListener("contextmenu",function(e){e.preventDefault();});
+}
+
+function slideOut(el,then){
+  el.style.transition="transform .18s ease, opacity .18s ease";
+  el.style.transform="translateX(-110%)";
+  el.style.opacity="0";
+  setTimeout(then,180);
+}
+
+/* categories: same as items — drag left past 70px to delete, right to pick up and reorder */
+function bindCat(head,c){
+  var ox=0, oy=0, mode="", gh=null;
+  var wrap=head.parentElement;
+
+  function reset(){
+    wrap.style.transform=""; wrap.style.opacity=""; wrap.style.touchAction="";
+    wrap.classList.remove("lift");
+    if(gh){gh.remove();gh=null;}
+    document.querySelectorAll(".cat").forEach(function(x){x.classList.remove("hot");});
+  }
+
+  function moved(x,y,ev){
+    var dx=x-ox, dy=y-oy;
+    if(mode==="del"){
+      if(ev&&ev.cancelable) ev.preventDefault();
+      var d=Math.min(0,dx);
+      wrap.style.transform="translateX("+d+"px)";
+      wrap.style.opacity=String(Math.max(0.05,1-Math.abs(d)/DEL_PX));
+      return;
+    }
+    if(mode==="move"){ if(ev&&ev.cancelable) ev.preventDefault(); moveGhost(x,y); return; }
+
+    if(Math.abs(dx)<14 && Math.abs(dy)<14) return;
+    if(Math.abs(dy)>Math.abs(dx)) return;              // vertical is the scroller's
+    if(document.activeElement===head) return;          // mid-edit: leave the caret alone
+    wrap.style.touchAction="none";
+    if(ev&&ev.cancelable) ev.preventDefault();
+
+    if(dx<0){ mode="del"; moved(x,y,ev); }
+    else {
+      mode="move";
+      wrap.classList.add("lift");
+      gh=document.createElement("div"); gh.className="ghost"; gh.textContent=c.name;
+      document.body.appendChild(gh);
+      moveGhost(x,y);
+    }
+  }
+
+  function moveGhost(x,y){
+    if(!gh) return;
+    gh.style.left=(x+12)+"px"; gh.style.top=(y-10)+"px";
+    var over=document.elementFromPoint(x,y);
+    document.querySelectorAll(".cat").forEach(function(z){z.classList.remove("hot");});
+    if(over){
+      var t=over.closest(".cat");
+      if(t && t!==wrap) t.classList.add("hot");
+    }
+  }
+
+  function drop(x,y){
+    var over=document.elementFromPoint(x,y);
+    var target = over && over.closest(".cat");
+    reset();
+    if(target && target!==wrap){
+      var tc=null; template.forEach(function(z){ if(z.id===target.dataset.cid) tc=z; });
+      if(tc && tc!==c){
+        var from=template.indexOf(c), to=template.indexOf(tc);
+        if(from>=0 && to>=0){
+          template.splice(from,1);
+          template.splice(template.indexOf(tc) + (from<to?1:0), 0, c);
+        }
+      }
+    }
+    renderEditor();
+  }
+
+  function end(x,y){
+    if(mode==="del"){
+      mode="";
+      if(ox-x >= DEL_PX){ slideOut(wrap,function(){ killCat(c); }); return; }
+      reset(); return;
+    }
+    if(mode==="move"){ mode=""; drop(x,y); return; }
+    reset();
+  }
+
+  head.addEventListener("touchstart",function(e){
+    if(document.activeElement===head) return;
+    var t=e.touches[0]; ox=t.clientX; oy=t.clientY; mode="";
+  },{passive:true});
+  head.addEventListener("touchmove",function(e){
+    var t=e.touches[0]; if(t) moved(t.clientX,t.clientY,e);
+  },{passive:false});
+  head.addEventListener("touchend",function(e){
+    var t=e.changedTouches[0]; end(t?t.clientX:ox, t?t.clientY:oy);
+  });
+  head.addEventListener("touchcancel",function(){ mode=""; reset(); });
+
+  head.addEventListener("pointerdown",function(e){
+    if(e.pointerType!=="mouse") return;
+    if(document.activeElement===head) return;
+    try{head.setPointerCapture(e.pointerId);}catch(_){}
+    ox=e.clientX; oy=e.clientY; mode="";
+  });
+  head.addEventListener("pointermove",function(e){
+    if(e.pointerType!=="mouse") return; moved(e.clientX,e.clientY,e);
+  });
+  head.addEventListener("pointerup",function(e){
+    if(e.pointerType!=="mouse") return; end(e.clientX,e.clientY);
+  });
 }
 
 document.getElementById("editbody").addEventListener("touchstart",function(e){
@@ -1157,7 +1317,8 @@ function importLegacy(o){
       if(q.checked){ oc++; q.o=oc; }
       return q;
     });
-    ent[e.date]={date:e.date,checked:ck,inherited:inh,written:[],oc:oc,journaled:true};
+    ent[e.date]={date:e.date,checked:ck,inherited:inh,written:[],oc:oc,journaled:true,
+                 present:items.map(function(i){return i.id;})};
     ord.push(e.date);
   });
   template=tmpl; allItems=items; deleted=[]; entries=ent; order=ord; uid=n+1;
