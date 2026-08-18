@@ -326,7 +326,7 @@ function serialize(){
     }),
     deleted: deleted.map(function(d){
       return d.kind==="item"
-        ? {kind:"item",item:d.item.id}
+        ? {kind:"item",item:d.item.id,from:d.from||null,at:(typeof d.at==="number"?d.at:null)}
         : {kind:"cat",cat:{id:d.cat.id,name:d.cat.name,items:d.cat.items.map(function(i){return i.id;})}};
     }),
     entries: entries,
@@ -345,7 +345,10 @@ function hydrate(o){
     return {id:c.id,name:c.name,items:(c.items||[]).map(function(id){return by[id];}).filter(Boolean)};
   });
   deleted = (o.deleted||[]).map(function(d){
-    if(d.kind==="item"){ var it=by[d.item]; return it?{kind:"item",item:it}:null; }
+    if(d.kind==="item"){
+      var it=by[d.item];
+      return it?{kind:"item",item:it,from:d.from||null,at:(typeof d.at==="number"?d.at:null)}:null;
+    }
     return {kind:"cat",cat:{id:d.cat.id,name:d.cat.name,
       items:(d.cat.items||[]).map(function(id){return by[id];}).filter(Boolean)}};
   }).filter(Boolean);
@@ -702,7 +705,7 @@ function renderEntry(){
   body.appendChild(j);
 
   var tot=document.createElement("div"); tot.className="total"; tot.id="tot";
-  tot.addEventListener("click",commitEntry);
+  tot.addEventListener("click",function(){ commitEntry(true); });
   body.appendChild(tot);
   repaintPromises(e); refreshTotal();
 }
@@ -764,7 +767,7 @@ function refreshTotal(){
   if(t) t.textContent="+"+entryXP(e);
 }
 
-function commitEntry(){
+function commitEntry(claim){
   dismissKb();
   var e=entries[openKey];
   if(e && templateEmpty() && !e.journaled){
@@ -775,13 +778,29 @@ function commitEntry(){
   }
   if(e){
     reconcile(e);
-    e.journaled=true;       // safety net: never lose the xp to forgetting
+    // `claim` is true only when leaving via the xp total. the asterisk saves your
+    // checks without marking the day journaled, so peeking doesn't log a day.
+    if(claim) e.journaled=true;
   }
   save();
   var back=cameFrom; openKey=null; openSnap=null; cameFrom="home";
   show(back==="cal"?"cal":"home");
 }
-bindStar(document.getElementById("entrystar"),commitEntry);
+
+// auto-checking journaled is a repair, never a substitute: it only ever runs where
+// you can't see it — on days already past. today's box stays yours to tap.
+function sweepJournaled(){
+  var today=dkey(TODAY), touched=false;
+  order.forEach(function(k){
+    var e=entries[k];
+    if(!e || e.journaled || k>=today) return;
+    var did = Object.keys(e.checked||{}).some(function(id){ return !!e.checked[id]; })
+           || (e.inherited||[]).some(function(p){ return p.checked; });
+    if(did){ e.journaled=true; touched=true; }
+  });
+  if(touched) save();
+}
+bindStar(document.getElementById("entrystar"),function(){ commitEntry(false); });
 
 /* ================= editor ================= */
 var pendingFocus=null;
@@ -817,7 +836,9 @@ function renderBin(){
     else{
       var r=document.createElement("div"); r.className="eitem";
       var n=document.createElement("div"); n.className="en"; n.textContent=d.item.name;
-      r.appendChild(n); bindDrag(r,d.item,null,true); bin.appendChild(r);
+      r.appendChild(n); bindDrag(r,d.item,null,true);
+      (function(dd){ n.addEventListener("click",function(){ restoreItem(dd); }); })(d);
+      bin.appendChild(r);
     }
   });
 }
@@ -929,7 +950,20 @@ function commitName(n,it,c){
 function killItem(it,c){
   it.live=false; it.deadName=it.name;
   var i=c.items.indexOf(it); if(i>=0)c.items.splice(i,1);
-  deleted.push({kind:"item",item:it});
+  deleted.push({kind:"item",item:it,from:c?c.id:null,at:i});
+  renderEditor();
+}
+// tap a binned item to put it back where it came from
+function restoreItem(d){
+  if(liveMatch(d.item.name)) return;               // that name is taken again
+  var c=null;
+  template.forEach(function(z){ if(z.id===d.from) c=z; });
+  if(!c) c=template[0];                            // its category is gone too
+  if(!c) return;                                   // nowhere to put it
+  deleted.splice(deleted.indexOf(d),1);
+  d.item.live=true;
+  var at=(typeof d.at==="number" && d.at>=0 && d.at<=c.items.length) ? d.at : c.items.length;
+  c.items.splice(at,0,d.item);
   renderEditor();
 }
 function killCat(c){
@@ -1133,29 +1167,39 @@ function bindCat(head,c){
     }
   }
 
+  // where would the dragged category land, given the finger's y?
+  // measured against each category NAME, not the whole block — a tall category
+  // shouldn't swallow the drop just because its items are under your finger.
+  function slotFor(y){
+    var heads=[].slice.call(document.querySelectorAll("#editbody .cat > .catname"));
+    var idx=0;
+    for(var i=0;i<heads.length;i++){
+      var r=heads[i].getBoundingClientRect();
+      if(y > r.top + r.height/2) idx=i+1;   // below this name, so at least after it
+    }
+    return idx;
+  }
+
   function moveGhost(x,y){
     if(!gh) return;
     gh.style.left=(x+12)+"px"; gh.style.top=(y-10)+"px";
-    var over=document.elementFromPoint(x,y);
+    var heads=[].slice.call(document.querySelectorAll("#editbody .cat > .catname"));
+    var slot=slotFor(y);
     document.querySelectorAll(".cat").forEach(function(z){z.classList.remove("hot");});
-    if(over){
-      var t=over.closest(".cat");
-      if(t && t!==wrap) t.classList.add("hot");
-    }
+    var mark=heads[Math.min(slot,heads.length-1)];
+    if(mark && mark.parentElement!==wrap) mark.parentElement.classList.add("hot");
   }
 
   function drop(x,y){
-    var over=document.elementFromPoint(x,y);
-    var target = over && over.closest(".cat");
+    var slot=slotFor(y);
     reset();
-    if(target && target!==wrap){
-      var tc=null; template.forEach(function(z){ if(z.id===target.dataset.cid) tc=z; });
-      if(tc && tc!==c){
-        var from=template.indexOf(c), to=template.indexOf(tc);
-        if(from>=0 && to>=0){
-          template.splice(from,1);
-          template.splice(template.indexOf(tc) + (from<to?1:0), 0, c);
-        }
+    var from=template.indexOf(c);
+    if(from>=0){
+      if(slot>from) slot--;                 // removing ourselves shifts everything after
+      slot=Math.max(0,Math.min(template.length-1,slot));
+      if(slot!==from){
+        template.splice(from,1);
+        template.splice(slot,0,c);
       }
     }
     renderEditor();
@@ -1406,7 +1450,7 @@ if("serviceWorker" in navigator){
 
 openDB()
   .then(function(){ return kvGet("state"); })
-  .then(function(o){ hydrate(o); show("home"); })
+  .then(function(o){ hydrate(o); sweepJournaled(); show("home"); })
   .catch(function(){ show("home"); });   // storage unavailable: still usable, just not saved
 })();
 </script>
