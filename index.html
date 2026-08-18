@@ -157,7 +157,9 @@
 
   /* ---------- stats ---------- */
   .title{text-align:center;font-size:19px;color:var(--ink);opacity:.9;margin-bottom:26px;flex:0 0 auto}
-  #lacktitle{cursor:pointer}
+  .scope{text-align:center;font-size:13px;font-weight:500;color:var(--grey2);
+    margin-bottom:7px;flex:0 0 auto}
+  #lacktitle,#histtitle{cursor:pointer}
   .lrow{
     display:flex;justify-content:space-between;align-items:baseline;gap:14px;
     font-size:clamp(19px,5.2vw,23px);line-height:1.42;color:var(--ink);
@@ -246,6 +248,14 @@
   <div class="scroll" id="lackbody"></div>
 </div>
 
+<!-- ============ historical lack ============ -->
+<div class="screen" id="hist">
+  <div class="top"><span></span><button class="star" id="histstar">&#42;</button></div>
+  <div class="scope" id="histscope"></div>
+  <div class="title" id="histtitle"></div>
+  <div class="scroll" id="histbody"></div>
+</div>
+
 <!-- ============ multi ============ -->
 <div class="screen" id="multi">
   <div class="top"><span></span><button class="star flipper">&#42;</button></div>
@@ -320,14 +330,17 @@ function kvSet(k,v){
 function serialize(){
   return {
     v:1, uid:uid,
-    items: allItems.map(function(i){return {id:i.id,name:i.name,pri:!!i.pri,live:!!i.live};}),
+    items: allItems.map(function(i){return {id:i.id,name:i.name,pri:!!i.pri,live:!!i.live,cat:i.cat||null};}),
     template: template.map(function(c){
       return {id:c.id,name:c.name,items:c.items.map(function(i){return i.id;})};
     }),
+    // `from` is gone: the item carries its own category now, so writing it twice
+    // would put the duplication back exactly where 4.1 took it out
     deleted: deleted.map(function(d){
       return d.kind==="item"
-        ? {kind:"item",item:d.item.id,from:d.from||null,at:(typeof d.at==="number"?d.at:null)}
-        : {kind:"cat",cat:{id:d.cat.id,name:d.cat.name,items:d.cat.items.map(function(i){return i.id;})}};
+        ? {kind:"item",item:d.item.id,at:(typeof d.at==="number"?d.at:null)}
+        : {kind:"cat",at:(typeof d.at==="number"?d.at:null),
+           cat:{id:d.cat.id,name:d.cat.name,items:d.cat.items.map(function(i){return i.id;})}};
     }),
     entries: entries,
     order: order,
@@ -338,7 +351,7 @@ function hydrate(o){
   if(!o) return;
   uid = o.uid || 1;
   allItems = (o.items||[]).map(function(i){
-    return {id:i.id,name:i.name,pri:!!i.pri,live:!!i.live};
+    return {id:i.id,name:i.name,pri:!!i.pri,live:!!i.live,cat:i.cat||null};
   });
   var by={}; allItems.forEach(function(i){ by[i.id]=i; });
   template = (o.template||[]).map(function(c){
@@ -349,11 +362,22 @@ function hydrate(o){
       var it=by[d.item];
       return it?{kind:"item",item:it,from:d.from||null,at:(typeof d.at==="number"?d.at:null)}:null;
     }
-    return {kind:"cat",cat:{id:d.cat.id,name:d.cat.name,
-      items:(d.cat.items||[]).map(function(id){return by[id];}).filter(Boolean)}};
+    return {kind:"cat",at:(typeof d.at==="number"?d.at:null),
+      cat:{id:d.cat.id,name:d.cat.name,
+        items:(d.cat.items||[]).map(function(id){return by[id];}).filter(Boolean)}};
   }).filter(Boolean);
   entries = o.entries || {};
   order   = o.order   || [];
+
+  // an item's category used to be inferred from whichever list held it. stamp it
+  // onto the item, once, in place. only fills blanks, so it is a no-op on new data.
+  template.forEach(function(c){
+    c.items.forEach(function(it){ if(!it.cat) it.cat=c.id; });
+  });
+  deleted.forEach(function(d){
+    if(d.kind==="cat"){ d.cat.items.forEach(function(it){ if(!it.cat) it.cat=d.cat.id; }); }
+    else if(d.from && !d.item.cat){ d.item.cat=d.from; }   // legacy field, read once, never written again
+  });
 
   // one-time backfill for data written before entries recorded any of this.
   // xp: stamp from today's flags. presence: today's template, the only guess available.
@@ -490,9 +514,10 @@ function paint(id){
   el.classList.add("on"); el.classList.remove("fade"); void el.offsetWidth; el.classList.add("fade");
 }
 function show(id){
-  overlay = (id==="entry"||id==="editor"||id==="imp") ? id : null;
+  overlay = (id==="entry"||id==="editor"||id==="imp"||id==="hist") ? id : null;
   if(!overlay) pos=SCREENS.indexOf(id);
   if(id==="lack"){ lackFilter=-1; renderLack(); }
+  if(id==="hist")   renderHist();
   if(id==="multi")  renderMulti();
   if(id==="cal")    renderCal();
   if(id==="entry")  renderEntry();
@@ -832,21 +857,23 @@ function renderBin(){
   var bin=document.getElementById("bin"); if(!bin)return;
   bin.innerHTML="";
   deleted.forEach(function(d){
-    if(d.kind==="cat"){ bin.appendChild(mkCat(d.cat,true)); }
+    if(d.kind==="cat"){ bin.appendChild(mkCat(d.cat,true,d)); }
     else{
       var r=document.createElement("div"); r.className="eitem";
       var n=document.createElement("div"); n.className="en"; n.textContent=d.item.name;
-      r.appendChild(n); bindDrag(r,d.item,null,true);
-      (function(dd){ n.addEventListener("click",function(){ restoreItem(dd); }); })(d);
+      r.appendChild(n);
+      // the tap lives inside bindDrag, which already knows whether the finger moved
+      (function(dd){ bindDrag(r,dd.item,null,true,null,function(){ restoreItem(dd); }); })(d);
       bin.appendChild(r);
     }
   });
 }
-function mkCat(c,inBin){
+function mkCat(c,inBin,rec){
   var w=document.createElement("div"); w.className="cat"; w.dataset.cid=c.id;
   var h=document.createElement("div");
   h.className="catname"; h.contentEditable=!inBin; h.dataset.ph="type category name";
   h.textContent=c.name;
+  if(inBin) h.addEventListener("click",function(){ restoreCat(rec); });
   h.addEventListener("blur",function(){
     var v=h.textContent.trim();
     if(v==="") killCat(c); else { c.name=v; save(); }
@@ -862,7 +889,7 @@ function mkCat(c,inBin){
   w.appendChild(h);
   if(!inBin) bindCat(h,c);
   var box=document.createElement("div"); box.className="items"; box.dataset.for=c.id;
-  c.items.forEach(function(it){ if(it.live||inBin) box.appendChild(mkItem(it,c,inBin)); });
+  c.items.forEach(function(it){ if(it.live||inBin) box.appendChild(mkItem(it,c,inBin,rec)); });
   if(!inBin){
     var add=document.createElement("div"); add.className="eitem";
     var an=document.createElement("div"); an.className="en"; an.contentEditable=true; an.dataset.ph="+";
@@ -872,8 +899,8 @@ function mkCat(c,inBin){
       if(liveMatch(v)){ renderEditor(); return; }   // already on the list — drop it
       var found=deadMatch(v), it;
       if(found){ it=found.item; it.live=true; it.name=v; deleted.splice(deleted.indexOf(found),1); }
-      else { it={id:uid++,name:v,pri:false,live:true}; allItems.push(it); }
-      c.items.push(it); renderEditor();
+      else { it={id:uid++,name:v,pri:false,live:true,cat:null}; allItems.push(it); }
+      it.cat=c.id; c.items.push(it); renderEditor();
     });
     an.addEventListener("keydown",function(ev){
       if(!isEnter(ev)) return;
@@ -887,7 +914,7 @@ function mkCat(c,inBin){
   w.appendChild(box);
   return w;
 }
-function mkItem(it,c,inBin){
+function mkItem(it,c,inBin,rec){
   var r=document.createElement("div"); r.className="eitem"+(it.pri?" pri":"");
   var n=document.createElement("div"); n.className="en"; n.contentEditable=false; n.dataset.ph="+";
   n.textContent=it.name;
@@ -911,7 +938,8 @@ function mkItem(it,c,inBin){
     if(commitName(n,it,c)) focusAdd(c.id);
   });
   r.appendChild(n); r.appendChild(s);
-  if(!inBin) bindDrag(r,it,c,false,n);
+  if(inBin) bindDrag(r,it,c,true,null,function(){ restoreCat(rec); });
+  else      bindDrag(r,it,c,false,n);
   return r;
 }
 // returns false if the edit was rejected (duplicate) and the row was rebuilt
@@ -937,8 +965,8 @@ function commitName(n,it,c){
     killItem(it,c);
     var back=deadMatch(v), fresh;
     if(back){ fresh=back.item; fresh.live=true; fresh.name=v; deleted.splice(deleted.indexOf(back),1); }
-    else { fresh={id:uid++,name:v,pri:false,live:true}; allItems.push(fresh); }
-    c.items.push(fresh);
+    else { fresh={id:uid++,name:v,pri:false,live:true,cat:null}; allItems.push(fresh); }
+    fresh.cat=c.id; c.items.push(fresh);
     renderEditor();
     return false;
   }
@@ -947,21 +975,22 @@ function commitName(n,it,c){
   return true;
 }
 
+// binning never touches `cat`. the item keeps saying where it belongs, even from the bin.
 function killItem(it,c){
   it.live=false; it.deadName=it.name;
   var i=c.items.indexOf(it); if(i>=0)c.items.splice(i,1);
-  deleted.push({kind:"item",item:it,from:c?c.id:null,at:i});
+  deleted.push({kind:"item",item:it,at:i});
   renderEditor();
 }
 // tap a binned item to put it back where it came from
 function restoreItem(d){
   if(liveMatch(d.item.name)) return;               // that name is taken again
-  var c=null;
-  template.forEach(function(z){ if(z.id===d.from) c=z; });
-  if(!c) c=template[0];                            // its category is gone too
+  var c=catById(d.item.cat);
+  if(!c) c=template[0];                            // its category is in the bin, or gone
   if(!c) return;                                   // nowhere to put it
   deleted.splice(deleted.indexOf(d),1);
   d.item.live=true;
+  if(c.id!==d.item.cat) d.item.cat=c.id;           // it landed somewhere else — that's a move
   var at=(typeof d.at==="number" && d.at>=0 && d.at<=c.items.length) ? d.at : c.items.length;
   c.items.splice(at,0,d.item);
   renderEditor();
@@ -969,9 +998,34 @@ function restoreItem(d){
 function killCat(c){
   var i=template.indexOf(c); if(i<0)return;
   template.splice(i,1);
-  c.items.forEach(function(it){ it.live=false; });
-  deleted.push({kind:"cat",cat:c});
+  c.items.forEach(function(it){ it.live=false; });   // `cat` still points here
+  deleted.push({kind:"cat",cat:c,at:i});
   renderEditor();
+}
+// tapping anywhere on a binned category undoes the whole accident, not part of it
+function restoreCat(d){
+  if(!d) return;
+  var c=d.cat, ix=deleted.indexOf(d); if(ix<0) return;
+  deleted.splice(ix,1);
+  // a name claimed while the category sat in the bin: that one item goes to the bin
+  // alone rather than disappearing into a category it can't be seen in
+  var keep=[];
+  c.items.forEach(function(it){
+    if(liveMatch(it.name)){ deleted.push({kind:"item",item:it,at:keep.length}); }
+    else { it.live=true; keep.push(it); }
+  });
+  c.items=keep;
+  var at=(typeof d.at==="number" && d.at>=0 && d.at<=template.length) ? d.at : template.length;
+  template.splice(at,0,c);
+  renderEditor();
+}
+function catById(id){
+  var c=null; template.forEach(function(z){ if(z.id===id) c=z; }); return c;
+}
+function binCatOf(it){
+  var d=null;
+  deleted.forEach(function(z){ if(z.kind==="cat" && z.cat.items.indexOf(it)>=0) d=z; });
+  return d;
 }
 
 /* drag + hold-to-priority */
@@ -983,7 +1037,7 @@ var DEL_PX=70;   // a deliberate pull, not a flick
      drag left past 70px   -> delete (slides off, lands in the bin)
      drag right            -> pick up and move
    vertical is left to the scroller. */
-function bindDrag(row,it,cat,inBin,nameEl){
+function bindDrag(row,it,cat,inBin,nameEl,onTap){
   var t0=0, holdT=null, mode="", gh=null,
       ox=0, oy=0, stray=false, prid=false, onWord=false;
 
@@ -1063,6 +1117,7 @@ function bindDrag(row,it,cat,inBin,nameEl){
     }
     if(mode==="move"){ mode=""; drop(x,y); return; }
     if(prid){ prid=false; return; }
+    if(inBin){ if(!stray && onTap && Date.now()-t0 < 400) onTap(); return; }
     if(!stray && onWord && Date.now()-t0 < 400) startEdit();
   }
 
@@ -1076,10 +1131,15 @@ function bindDrag(row,it,cat,inBin,nameEl){
         if(inBin){
           if(liveMatch(it.name)){ renderEditor(); return; }   // name taken; stays in the bin
           var d=null; deleted.forEach(function(z){ if(z.kind==="item"&&z.item===it) d=z; });
-          if(d){ deleted.splice(deleted.indexOf(d),1); it.live=true; tc.items.push(it); }
+          var host=binCatOf(it);
+          // splice out of whichever record held it, so it can never be listed twice
+          if(d)         deleted.splice(deleted.indexOf(d),1);
+          else if(host) host.cat.items.splice(host.cat.items.indexOf(it),1);
+          else { renderEditor(); return; }
+          it.live=true; it.cat=tc.id; tc.items.push(it);
         } else if(tc!==cat){
           var i=cat.items.indexOf(it); if(i>=0)cat.items.splice(i,1);
-          tc.items.push(it);
+          it.cat=tc.id; tc.items.push(it);
         }
       }
     }
@@ -1280,6 +1340,71 @@ function renderLack(){
     r.appendChild(n); r.appendChild(v); b.appendChild(r);
   });
 }
+/* ---- historical lack: a window, not a streak ----
+   a streak can't survive a window boundary. the question a month or a week answers is
+   how many times you left that box open when you could have checked it — so: totals. */
+var histFrom=null, histTo=null, histLabel="", histFilter=-1;
+
+function loggedIn(a,b){
+  return order.some(function(k){
+    return k>=a && k<=b && entries[k] && entries[k].journaled;
+  });
+}
+function missesIn(a,b){
+  var miss={}, seen={};
+  order.forEach(function(k){
+    if(k<a || k>b) return;
+    var e=entries[k]; if(!e || !e.journaled) return;
+    // presence comes from the entry itself, so an item added mid-window is only
+    // counted against the days it actually existed
+    presentIn(e).forEach(function(id){
+      seen[id]=true;
+      if(!e.checked[id]) miss[id]=(miss[id]||0)+1;
+    });
+  });
+  var out=[];
+  allItems.forEach(function(it){
+    if(!seen[it.id]) return;                       // wasn't on any list in this window
+    out.push({id:it.id,name:it.name,cat:it.cat||null,n:miss[it.id]||0});
+  });
+  out.sort(function(x,y){return y.n-x.n;});
+  return out;
+}
+// categories are the current lens on purpose: move an item and the past follows it.
+// binned categories keep their names, so their items stay reachable under them.
+function histCats(rows){
+  var has={}; rows.forEach(function(r){ if(r.cat) has[r.cat]=true; });
+  var out=template.filter(function(c){ return has[c.id]; });
+  deleted.forEach(function(d){ if(d.kind==="cat" && has[d.cat.id]) out.push(d.cat); });
+  return out;
+}
+function openHist(a,b,label){
+  if(!loggedIn(a,b)) return;                       // nothing logged in there: nothing to show
+  histFrom=a; histTo=b; histLabel=label; histFilter=-1;
+  buzz(); show("hist");
+}
+function renderHist(){
+  var rows=missesIn(histFrom,histTo), cats=histCats(rows);
+  if(histFilter>=cats.length) histFilter=-1;
+  var cat = histFilter<0 ? null : cats[histFilter];
+  document.getElementById("histscope").textContent=histLabel;
+  document.getElementById("histtitle").textContent = cat ? cat.name : "lack rank";
+  var b=document.getElementById("histbody"); b.innerHTML="";
+  rows.filter(function(o){ return !cat || o.cat===cat.id; }).forEach(function(o,i){
+    var r=document.createElement("div"); r.className="lrow";
+    r.style.opacity = i<3 ? 1 : Math.max(0.2, 0.8*Math.pow(0.95, i-3));
+    var n=document.createElement("div"); n.className="n"; n.textContent=o.name;
+    var v=document.createElement("div"); v.className="v"; v.textContent=o.n;
+    r.appendChild(n); r.appendChild(v); b.appendChild(r);
+  });
+}
+document.getElementById("histtitle").addEventListener("click",function(){
+  var cats=histCats(missesIn(histFrom,histTo));
+  histFilter = (histFilter+1 >= cats.length) ? -1 : histFilter+1;
+  renderHist();
+});
+bindStar(document.getElementById("histstar"),function(){ show("cal"); });
+
 function renderMulti(){
   var m=document.getElementById("mrows"); m.innerHTML="";
   [["streak",streak(),"d"],["consistency",effort(),"%"],["keeping your word",accuracy(),"%"]]
@@ -1303,15 +1428,16 @@ function renderCal(){
   for(var i=0;i<lead;i++){ var c=document.createElement("div"); c.className="cell blank"; c.appendChild(dot()); g.appendChild(c); }
   var rows=Math.ceil((lead+days)/7);
   for(var d=1;d<=days;d++){
-    var k=dkey(new Date(calY,calM,d)), e=entries[k];
+    var day=new Date(calY,calM,d), k=dkey(day), e=entries[k];
     var cell=document.createElement("div"); cell.className="cell";
     var dt=dot();
     if(e && e.journaled){
       dt.classList.add("hit");
       var s=document.createElement("span"); s.textContent=entryXP(e); dt.appendChild(s);
-      (function(kk){ dt.onclick=function(){ openKey=kk; cameFrom="cal"; show("entry"); }; })(k);
     }
-    cell.appendChild(dt); g.appendChild(cell);
+    cell.appendChild(dt);
+    bindDay(cell,day,k);
+    g.appendChild(cell);
   }
   // a 6th week hangs below instead of shoving the whole calendar upward
   g.style.marginBottom="0px";
@@ -1325,6 +1451,39 @@ function renderCal(){
   }
 }
 function dot(){var d=document.createElement("div");d.className="dot";return d;}
+
+/* tap a logged day to open it. hold any day 1.5s — the same duration as the priority
+   toggle — for the monday–sunday week it sits in. any day in the week works. */
+function bindDay(cell,day,k){
+  var tmr=null, held=false, ox=0, oy=0;
+  function start(x,y){
+    ox=x; oy=y; held=false;
+    tmr=setTimeout(function(){
+      held=true;
+      var mon=addDays(day,-((day.getDay()+6)%7)), sun=addDays(mon,6);
+      openHist(dkey(mon),dkey(sun),human(dkey(mon))+" - "+human(dkey(sun)));
+    },1500);
+  }
+  function move(x,y){ if(Math.abs(x-ox)>14 || Math.abs(y-oy)>14) clearTimeout(tmr); }
+  function end(){
+    clearTimeout(tmr);
+    if(held){ held=false; return; }              // the hold already answered
+    var e=entries[k];
+    if(e && e.journaled){ openKey=k; cameFrom="cal"; show("entry"); }
+  }
+  cell.addEventListener("touchstart",function(ev){var t=ev.touches[0];start(t.clientX,t.clientY);},{passive:true});
+  cell.addEventListener("touchmove",function(ev){var t=ev.touches[0];if(t)move(t.clientX,t.clientY);},{passive:true});
+  cell.addEventListener("touchend",end);
+  cell.addEventListener("touchcancel",function(){clearTimeout(tmr);held=false;});
+  cell.addEventListener("pointerdown",function(ev){if(ev.pointerType!=="mouse")return;start(ev.clientX,ev.clientY);});
+  cell.addEventListener("pointermove",function(ev){if(ev.pointerType!=="mouse")return;move(ev.clientX,ev.clientY);});
+  cell.addEventListener("pointerup",function(ev){if(ev.pointerType!=="mouse")return;end();});
+  cell.addEventListener("contextmenu",function(ev){ev.preventDefault();});
+}
+
+document.getElementById("calmon").addEventListener("click",function(){
+  openHist(dkey(new Date(calY,calM,1)), dkey(new Date(calY,calM+1,0)), MON[calM]+" "+calY);
+});
 
 /* ---- export / import ----
    tap  = export a full-fidelity backup
@@ -1343,7 +1502,7 @@ function importLegacy(o){
   (o.template||[]).forEach(function(c){
     var cat={id:"c"+(n++), name:c.name||"", items:[]};
     (c.items||[]).forEach(function(i){
-      var it={id:n++, name:i.name, pri:!!i.priority, live:true};
+      var it={id:n++, name:i.name, pri:!!i.priority, live:true, cat:cat.id};
       items.push(it); cat.items.push(it); byName[i.name]=it;
     });
     tmpl.push(cat);
