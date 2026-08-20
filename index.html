@@ -725,7 +725,11 @@ function renderEntry(){
 
   // journaled
   body.appendChild(gap(1));
-  var j=mkRow("journaled",!!e.journaled,false,function(on){ e.journaled=on; refreshTotal(); });
+  // the journaled box is today's box. on a past day it's a readout, not a control —
+  // the launch sweep would silently re-claim any untick anyway, so offering the tap
+  // was showing you a decision the app was going to reverse behind your back.
+  var j=mkRow("journaled",!!e.journaled,false,
+    openKey===dkey(TODAY) ? function(on){ e.journaled=on; refreshTotal(); } : null);
   j.querySelector(".xp").textContent="+5";
   body.appendChild(j);
 
