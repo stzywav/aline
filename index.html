@@ -80,6 +80,25 @@
     text-transform:lowercase;cursor:pointer;touch-action:none;padding:14px 22px;
   }
   .hint{text-align:center;font-size:12.5px;font-weight:500;color:var(--faint);padding-bottom:2px}
+  #store .mid{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  #store .align{cursor:default}
+  .reasons{margin-top:4px;text-align:center}
+  .reasons div{font-size:12.5px;font-weight:500;color:var(--faint);line-height:1.7}
+  .total.off{visibility:hidden}
+  #filtbody .row .xp{display:none}
+  #filtbody .bin{opacity:1}
+  .andor{text-align:center;padding:30px 0 24px}
+  .andor button{display:block;margin:0 auto;padding:8px 16px;
+    font-family:inherit;font-weight:700;letter-spacing:-.015em;text-transform:lowercase;
+    font-size:23px;line-height:1.16;color:var(--ink);opacity:.33;
+    background:none;border:none;cursor:pointer;user-select:none}
+  .andor button.on{opacity:1}
+  #cal.filtered .exp{display:none}
+  /* import left, export right; text lines up with the month name's edge */
+  #cal .exp{display:flex;justify-content:space-between}
+  #cal .exp button:first-child{padding-left:0}
+  #cal .exp button:last-child{padding-right:0}
+  #calmon{cursor:pointer;user-select:none;-webkit-user-select:none}
 
   /* ---------- entry ---------- */
   .datewrap{text-align:center;margin-bottom:24px;flex:0 0 auto}
@@ -267,7 +286,7 @@
 
 <!-- ============ calendar ============ -->
 <div class="screen" id="cal">
-  <div class="top"><span></span><button class="star flipper">&#42;</button></div>
+  <div class="top"><span></span><button class="star" id="calstar">&#42;</button></div>
   <div id="calwrap">
     <div class="calhead">
       <div class="calmon" id="calmon"></div>
@@ -277,7 +296,7 @@
     <div class="grid" id="calgrid"></div>
   </div>
   <div class="exp">
-    <button id="importbtn">import</button><span class="sep">/</span><button id="exportbtn">export</button>
+    <button id="importbtn">import</button><button id="exportbtn">export</button>
   </div>
   <input type="file" id="importfile" accept="application/json,.json" style="display:none">
 </div>
@@ -290,6 +309,20 @@
     <button class="align" id="impword">export first</button>
   </div>
   <div class="hint" id="impcancel">cancel</div>
+</div>
+
+<!-- ============ filter settings ============ -->
+<div class="screen" id="filt">
+  <div class="top"><span></span><button class="star" id="filtstar">&#42;</button></div>
+  <div class="title">filter</div>
+  <div class="scroll" id="filtbody"></div>
+</div>
+
+<!-- ============ storage bug ============ -->
+<div class="screen" id="store">
+  <div class="top"><span></span><span></span></div>
+  <div class="mid"><div class="align">storage bug</div><div class="reasons" id="reasons"></div></div>
+  <div class="exp" id="savewrap"><button id="savebtn">save progress</button></div>
 </div>
 
 <script>
@@ -305,26 +338,62 @@ var MON=["january","february","march","april","may","june","july","august","sept
 function human(k){var d=fromKey(k);return MON[d.getMonth()].slice(0,3)+" "+d.getDate();}
 
 /* ================= storage ================= */
-var DB=null, SAVET=null;
+var DB=null, SAVET=null, DEAD=false;
+// silence is an answer too: if the database neither opens nor fails in 2s, it's broken
 function openDB(){
   return new Promise(function(res,rej){
-    var r=indexedDB.open("align",1);
+    var done=false, r;
+    var tm=setTimeout(function(){ if(!done){ done=true; rej(new Error("timeout")); } },2000);
+    try{ r=indexedDB.open("align",1); }catch(e){ done=true; clearTimeout(tm); rej(e); return; }
     r.onupgradeneeded=function(){ r.result.createObjectStore("kv"); };
-    r.onsuccess=function(){ DB=r.result; res(); };
-    r.onerror=function(){ rej(r.error); };
+    r.onsuccess=function(){
+      if(done){ try{ r.result.close(); }catch(_){} return; }
+      done=true; clearTimeout(tm); DB=r.result; res();
+    };
+    r.onerror=function(){ if(done) return; done=true; clearTimeout(tm); rej(r.error); };
   });
 }
 function kvGet(k){
   return new Promise(function(res,rej){
-    var t=DB.transaction("kv","readonly").objectStore("kv").get(k);
-    t.onsuccess=function(){res(t.result);}; t.onerror=function(){rej(t.error);};
+    try{
+      var t=DB.transaction("kv","readonly").objectStore("kv").get(k);
+      t.onsuccess=function(){res(t.result);}; t.onerror=function(){rej(t.error);};
+    }catch(e){ rej(e); }
   });
 }
+// resolves only once the write is committed — a full phone fails at commit, not at put
 function kvSet(k,v){
   return new Promise(function(res,rej){
-    var t=DB.transaction("kv","readwrite").objectStore("kv").put(v,k);
-    t.onsuccess=function(){res();}; t.onerror=function(){rej(t.error);};
+    try{
+      var tx=DB.transaction("kv","readwrite");
+      tx.objectStore("kv").put(v,k);
+      tx.oncomplete=function(){ res(); };
+      tx.onerror=function(){ rej(tx.error); };
+      tx.onabort=function(){ rej(tx.error||new Error("abort")); };
+    }catch(e){ rej(e); }
   });
+}
+// not "did it open" but "can this app actually keep a record"
+function probe(){
+  var t=String(Date.now())+":"+Math.random();
+  return kvSet("probe",t).then(function(){ return kvGet("probe"); })
+    .then(function(v){ if(v!==t) throw new Error("probe mismatch"); });
+}
+// nothing is stored about this. every launch re-asks, so the wall stays exactly as
+// long as the problem does and lifts itself once it's fixed.
+function storageDead(){
+  if(DEAD) return;
+  DEAD=true; clearTimeout(SAVET);
+  var box=document.getElementById("reasons"); box.innerHTML="";
+  var font="500 12.5px "+getComputedStyle(document.body).fontFamily;
+  ["private browsing","phone storage full"]
+    .map(function(t){ cx.font=font; return {t:t,w:cx.measureText(t).width}; })
+    .sort(function(a,b){ return a.w-b.w; })
+    .forEach(function(o){ var d=document.createElement("div"); d.textContent=o.t; box.appendChild(d); });
+  // an empty export is a grenade: importing it later would overwrite data still on disk
+  var has = allItems.length>0 || order.length>0;
+  document.getElementById("savewrap").style.display = has ? "" : "none";
+  overlay="store"; paint("store");
 }
 
 function serialize(){
@@ -396,10 +465,14 @@ function hydrate(o){
   if(o.light) document.body.classList.add("light");
 }
 function save(){
-  if(!DB) return;
+  if(DEAD || !DB) return;
   clearTimeout(SAVET);
   SAVET=setTimeout(function(){
-    try{ kvSet("state",serialize()); }catch(e){}
+    kvSet("state",serialize()).catch(function(){
+      // iOS can drop an idle database connection. reopen once before calling it dead.
+      DB=null;
+      openDB().then(function(){ return kvSet("state",serialize()); }).catch(storageDead);
+    });
   },180);
 }
 
@@ -514,10 +587,12 @@ function paint(id){
   el.classList.add("on"); el.classList.remove("fade"); void el.offsetWidth; el.classList.add("fade");
 }
 function show(id){
-  overlay = (id==="entry"||id==="editor"||id==="imp"||id==="hist") ? id : null;
+  if(DEAD) return;                               // the wall has no doors
+  overlay = (id==="entry"||id==="editor"||id==="imp"||id==="hist"||id==="filt") ? id : null;
   if(!overlay) pos=SCREENS.indexOf(id);
   if(id==="lack"){ lackFilter=-1; renderLack(); }
   if(id==="hist")   renderHist();
+  if(id==="filt")   renderFilt();
   if(id==="multi")  renderMulti();
   if(id==="cal")    renderCal();
   if(id==="entry")  renderEntry();
@@ -545,6 +620,10 @@ document.addEventListener("touchend",function(e){
     return;
   }
   if(overlay) return;
+  if(FILT && SCREENS[pos]==="cal"){
+    if(Math.abs(dy)>52 && Math.abs(dy)>Math.abs(dx)) calShift(dy<0?1:-1);
+    return;
+  }
   if(Math.abs(dx)>52 && Math.abs(dx)>Math.abs(dy)){ step(dx<0?1:-1); return; }
   if(SCREENS[pos]==="cal" && Math.abs(dy)>52 && Math.abs(dy)>Math.abs(dx)){
     calShift(dy<0?1:-1);
@@ -565,7 +644,7 @@ alignBtn.addEventListener("pointerup",function(e){
   var stillHome=document.getElementById("home").classList.contains("on");
   if(!aHeld && stillHome){
     if(templateEmpty()) show("editor");          // nothing to record yet
-    else { cameFrom="home"; show("entry"); }
+    else { cameFrom="home"; RO=false; show("entry"); }
   }
   aHeld=false;
 });
@@ -600,9 +679,14 @@ bindStar(document.getElementById("homestar"),null);
 document.querySelectorAll(".star.flipper").forEach(function(el){
   bindStar(el,function(){ show("home"); });
 });
+// on a filtered calendar the asterisk clears the filter; otherwise it goes home
+bindStar(document.getElementById("calstar"),function(){
+  if(FILT){ FILT=null; show("cal"); } else show("home");
+});
 
 /* ================= entry ================= */
 var openKey=null, moved=false, cameFrom="home", openSnap=null;
+var RO=false;          // read-only: an entry opened from a filtered calendar
 
 // a promise and a template item of the same name are one fact, not two.
 // at save: if exactly one of the pair moved since opening, the other follows it.
@@ -668,7 +752,7 @@ function renderEntry(){
   dl.textContent=human(openKey);
   dd.classList.remove("on"); dd.innerHTML="";
   var prevKey=dkey(addDays(fromKey(openKey),-1));
-  var canMove = isLatest(openKey) && !e.moved && !entries[prevKey];
+  var canMove = !RO && isLatest(openKey) && !e.moved && !entries[prevKey];
   dl.classList.toggle("dead",!canMove);
   dl.onclick = canMove? function(){ dd.classList.toggle("on"); } : null;
   if(canMove){
@@ -693,7 +777,7 @@ function renderEntry(){
   function block(list){
     list.sort(function(a,b){return widthOf(a.name,a.pri)-widthOf(b.name,b.pri);});
     list.forEach(function(it){
-      body.appendChild(mkRow(it.name, !!e.checked[it.id], it.pri, function(on){
+      body.appendChild(mkRow(it.name, !!e.checked[it.id], it.pri, RO ? null : function(on){
         if(on) e.checked[it.id]=(it.pri?2:1); else delete e.checked[it.id];
         refreshTotal(); save();
       }));
@@ -708,7 +792,7 @@ function renderEntry(){
   if(e.inherited.length){
     body.appendChild(gap(1));
     e.inherited.forEach(function(p){
-      var r=mkRow(p.text,p.checked,false,function(on){
+      var r=mkRow(p.text,p.checked,false,RO ? null : function(on){
         p.checked=on;
         if(on){e.oc=(e.oc||0)+1;p.o=e.oc;} else {p.o=0;}
         repaintPromises(e); refreshTotal();
@@ -718,23 +802,26 @@ function renderEntry(){
   }
 
   // new promise slots (latest entry only)
-  if(isLatest(openKey)){
+  if(isLatest(openKey) && !RO){
     body.appendChild(gap(1));
     for(var i=0;i<3;i++) body.appendChild(mkSlot(e,i));
   }
 
-  // journaled
+  // aligned (stored as `journaled`; the label is display only)
   body.appendChild(gap(1));
-  // the journaled box is today's box. on a past day it's a readout, not a control —
-  // the launch sweep would silently re-claim any untick anyway, so offering the tap
-  // was showing you a decision the app was going to reverse behind your back.
-  var j=mkRow("journaled",!!e.journaled,false,
-    openKey===dkey(TODAY) ? function(on){ e.journaled=on; refreshTotal(); } : null);
+  var isToday = openKey===dkey(TODAY);
+  // today's box toggles. a past day can be claimed but never unclaimed — the launch
+  // sweep would silently re-claim it, so an untick was a decision the app would reverse.
+  var j=mkRow("aligned",!!e.journaled,false, RO ? null : function(on){
+    if(!on && !isToday){ j.classList.add("on"); return; }
+    e.journaled=on; refreshTotal();
+  });
   j.querySelector(".xp").textContent="+5";
   body.appendChild(j);
 
+  // the total only exists once the day is claimed — there is no way to forget
   var tot=document.createElement("div"); tot.className="total"; tot.id="tot";
-  tot.addEventListener("click",function(){ commitEntry(true); });
+  tot.addEventListener("click",function(){ if(e.journaled) commitEntry(false); });
   body.appendChild(tot);
   repaintPromises(e); refreshTotal();
 }
@@ -793,11 +880,12 @@ function repaintPromises(e){
 }
 function refreshTotal(){
   var e=entries[openKey], t=document.getElementById("tot");
-  if(t) t.textContent="+"+entryXP(e);
+  if(t){ t.textContent="+"+entryXP(e); t.classList.toggle("off",!(e && e.journaled)); }
 }
 
 function commitEntry(claim){
   dismissKb();
+  if(RO){ RO=false; openKey=null; openSnap=null; cameFrom="home"; show("cal"); return; }
   var e=entries[openKey];
   if(e && templateEmpty() && !e.journaled){
     // nothing on the list, so there is nothing to have journaled — drop the shell
@@ -846,7 +934,9 @@ function focusAdd(cid){
   var sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(rg);
 }
 
+var NEG=null;
 function renderEditor(){
+  NEG=null;
   save();
   var b=document.getElementById("editbody"); b.innerHTML="";
   template.forEach(function(c){ b.appendChild(mkCat(c)); });
@@ -923,8 +1013,9 @@ function mkItem(it,c,inBin,rec){
   var n=document.createElement("div"); n.className="en"; n.contentEditable=false; n.dataset.ph="+";
   n.textContent=it.name;
   var s=document.createElement("div"); s.className="st";
-  var ng=neglect().filter(function(x){return x.name===it.name;})[0];
-  s.textContent=(ng && ng.n>0)?ng.n:"";
+  if(!NEG){ NEG={}; neglect().forEach(function(x){ NEG[x.id]=x.n; }); }
+  var ng=NEG[it.id];
+  s.textContent=ng>0?ng:"";
   n.addEventListener("focus",function(){ n.dataset.was=it.name; n.dataset.emptied=""; });
   n.addEventListener("input",function(){
     // wiping the field is the signal that this is a replacement, not a rename
@@ -1174,7 +1265,7 @@ function bindDrag(row,it,cat,inBin,nameEl,onTap){
     begin(e.clientX,e.clientY);
   });
   row.addEventListener("pointermove",function(e){
-    if(e.pointerType!=="mouse") return; moved(e.clientX,e.clientY,e);
+    if(e.pointerType!=="mouse" || !e.buttons) return; moved(e.clientX,e.clientY,e);
   });
   row.addEventListener("pointerup",function(e){
     if(e.pointerType!=="mouse") return; end(e.clientX,e.clientY);
@@ -1298,7 +1389,7 @@ function bindCat(head,c){
     ox=e.clientX; oy=e.clientY; mode="";
   });
   head.addEventListener("pointermove",function(e){
-    if(e.pointerType!=="mouse") return; moved(e.clientX,e.clientY,e);
+    if(e.pointerType!=="mouse" || !e.buttons) return; moved(e.clientX,e.clientY,e);
   });
   head.addEventListener("pointerup",function(e){
     if(e.pointerType!=="mouse") return; end(e.clientX,e.clientY);
@@ -1424,7 +1515,8 @@ function renderMulti(){
 var calM=TODAY.getMonth(), calY=TODAY.getFullYear();
 function calShift(d){ calM+=d; if(calM>11){calM=0;calY++;} if(calM<0){calM=11;calY--;} renderCal(); }
 function renderCal(){
-  document.getElementById("calmon").textContent=MON[calM];
+  document.getElementById("calmon").textContent=MON[calM]+(FILT?"*":"");
+  document.getElementById("cal").classList.toggle("filtered",!!FILT);
   document.getElementById("calyr").textContent=calY;
   var g=document.getElementById("calgrid"); g.innerHTML="";
   var first=new Date(calY,calM,1), lead=(first.getDay()+6)%7;
@@ -1435,7 +1527,8 @@ function renderCal(){
     var day=new Date(calY,calM,d), k=dkey(day), e=entries[k];
     var cell=document.createElement("div"); cell.className="cell";
     var dt=dot();
-    if(e && e.journaled){
+    if(FILT){ if(dayMatches(e)) dt.classList.add("hit"); }      // no numbers when filtered
+    else if(e && e.journaled){
       dt.classList.add("hit");
       var s=document.createElement("span"); s.textContent=entryXP(e); dt.appendChild(s);
     }
@@ -1473,7 +1566,8 @@ function bindDay(cell,day,k){
     clearTimeout(tmr);
     if(held){ held=false; return; }              // the hold already answered
     var e=entries[k];
-    if(e && e.journaled){ openKey=k; cameFrom="cal"; show("entry"); }
+    if(FILT){ if(dayMatches(e)){ openKey=k; cameFrom="cal"; RO=true; show("entry"); } return; }
+    if(e && e.journaled){ openKey=k; cameFrom="cal"; RO=false; show("entry"); }
   }
   cell.addEventListener("touchstart",function(ev){var t=ev.touches[0];start(t.clientX,t.clientY);},{passive:true});
   cell.addEventListener("touchmove",function(ev){var t=ev.touches[0];if(t)move(t.clientX,t.clientY);},{passive:true});
@@ -1485,9 +1579,91 @@ function bindDay(cell,day,k){
   cell.addEventListener("contextmenu",function(ev){ev.preventDefault();});
 }
 
-document.getElementById("calmon").addEventListener("click",function(){
-  openHist(dkey(new Date(calY,calM,1)), dkey(new Date(calY,calM+1,0)), MON[calM]+" "+calY);
-});
+/* month name: tap opens filter settings; hold 1.5s opens that month's stats,
+   the same duration as the week hold, so both stat doors feel the same */
+(function(){
+  var el=document.getElementById("calmon"), tmr=null, held=false, ox=0, oy=0;
+  function start(x,y){
+    ox=x; oy=y; held=false;
+    tmr=setTimeout(function(){
+      tmr=null; held=true;
+      openHist(dkey(new Date(calY,calM,1)), dkey(new Date(calY,calM+1,0)), MON[calM]+" "+calY);
+    },1500);
+  }
+  function move(x,y){ if(tmr && (Math.abs(x-ox)>14 || Math.abs(y-oy)>14)){ clearTimeout(tmr); tmr=null; } }
+  function end(){
+    var tapped=!!tmr; clearTimeout(tmr); tmr=null;
+    if(held){ held=false; return; }
+    if(tapped) openFilter();
+  }
+  el.addEventListener("touchstart",function(ev){var t=ev.touches[0];start(t.clientX,t.clientY);},{passive:true});
+  el.addEventListener("touchmove",function(ev){var t=ev.touches[0];if(t)move(t.clientX,t.clientY);},{passive:true});
+  el.addEventListener("touchend",end);
+  el.addEventListener("touchcancel",function(){clearTimeout(tmr);tmr=null;held=false;});
+  el.addEventListener("pointerdown",function(ev){if(ev.pointerType!=="mouse")return;start(ev.clientX,ev.clientY);});
+  el.addEventListener("pointermove",function(ev){if(ev.pointerType!=="mouse")return;move(ev.clientX,ev.clientY);});
+  el.addEventListener("pointerup",function(ev){if(ev.pointerType!=="mouse")return;end();});
+  el.addEventListener("contextmenu",function(ev){ev.preventDefault();});
+})();
+
+/* ---- calendar filter ----
+   memory only: never survives closing the app. the only door in is and/or,
+   and and/or only exist once something is checked. */
+var FILT=null, DRAFT=null;
+function dayMatches(e){
+  if(!FILT || !e || !e.journaled) return false;
+  var ids=Object.keys(FILT.ids), hit=function(id){ return !!e.checked[id]; };
+  return FILT.mode==="and" ? ids.every(hit) : ids.some(hit);
+}
+function openFilter(){
+  DRAFT={ ids: FILT ? Object.assign({},FILT.ids) : {}, mode: FILT ? FILT.mode : null };
+  show("filt");
+}
+function renderFilt(){
+  var b=document.getElementById("filtbody"); b.innerHTML="";
+  var sel=DRAFT.ids;
+  function rows(list,into){
+    list.sort(function(a,c){ return widthOf(a.name,false)-widthOf(c.name,false); });
+    list.forEach(function(it){
+      into.appendChild(mkRow(it.name, !!sel[it.id], false, function(on){   // all one size
+        if(on) sel[it.id]=true; else delete sel[it.id];
+        paintAndOr();
+      }));
+    });
+  }
+  rows(allItems.filter(function(i){ return i.live; }), b);
+  var binned=[];
+  deleted.forEach(function(d){
+    if(d.kind==="item") binned.push(d.item);
+    else d.cat.items.forEach(function(it){ binned.push(it); });
+  });
+  if(binned.length){
+    var bl=document.createElement("div"); bl.className="binlabel"; bl.textContent="deleted";
+    var bin=document.createElement("div"); bin.className="bin";
+    if(binned.some(function(it){ return sel[it.id]; })) bin.classList.add("on");   // don't hide a live pick
+    bl.onclick=function(){ bin.classList.toggle("on"); };
+    b.appendChild(bl); b.appendChild(bin);
+    rows(binned,bin);
+  }
+  var ao=document.createElement("div"); ao.className="andor"; ao.id="andor";
+  ["and","or"].forEach(function(m){
+    var x=document.createElement("button"); x.textContent=m;
+    if(DRAFT.mode===m) x.classList.add("on");
+    x.onclick=function(){
+      if(!Object.keys(DRAFT.ids).length) return;
+      FILT={ids:DRAFT.ids, mode:m}; DRAFT=null; show("cal");
+    };
+    ao.appendChild(x);
+  });
+  b.appendChild(ao);
+  paintAndOr();
+}
+function paintAndOr(){
+  var ao=document.getElementById("andor");
+  if(ao) ao.style.display = Object.keys(DRAFT.ids).length ? "" : "none";
+}
+// leaving settings changes nothing: you land on whichever calendar you came from
+bindStar(document.getElementById("filtstar"),function(){ DRAFT=null; show("cal"); });
 
 /* ---- export / import ----
    tap  = export a full-fidelity backup
@@ -1611,10 +1787,12 @@ if("serviceWorker" in navigator){
   });
 }
 
+document.getElementById("savebtn").addEventListener("click",exportNow);
+
 openDB()
+  .then(probe)
   .then(function(){ return kvGet("state"); })
-  .then(function(o){ hydrate(o); sweepJournaled(); show("home"); })
-  .catch(function(){ show("home"); });   // storage unavailable: still usable, just not saved
+  .then(function(o){ hydrate(o); sweepJournaled(); show("home"); }, storageDead);
 })();
 </script>
 </body>
